@@ -2090,6 +2090,7 @@ struct QuotaRefreshTarget {
     updated_at: chrono::DateTime<chrono::Utc>,
     window_expired: bool,
     plus_watch: bool,
+    prime_enabled: bool,
     prime_due: WindowPrimeDue,
 }
 
@@ -2348,6 +2349,67 @@ fn window_prime_due(account: &Account, now_ts: i64) -> WindowPrimeDue {
         five_hour_reset_at,
         weekly_reset_at,
         bootstrap_request_id,
+    }
+}
+
+/// An unstarted 5h window reports 100% left with a reset_at that slides to "now + window length" on
+/// every fetch; a started window has a fixed reset_at earlier than now + window. This signature does
+/// not depend on catching a stale cache exactly at the boundary, so it also recovers windows missed
+/// across restarts, cache overwrites or peer syncs.
+const IDLE_WINDOW_SLACK_SECS: i64 = 900;
+/// Minimum gap between automatic primes of one account while the idle signature persists.
+const IDLE_PRIME_COOLDOWN_SECS: i64 = 30 * 60;
+/// The non-primary PC only takes over priming after the primary has been silent this long.
+const PEER_TAKEOVER_SECS: i64 = 15 * 60;
+
+fn process_started_at() -> i64 {
+    static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *START.get_or_init(|| chrono::Utc::now().timestamp())
+}
+
+/// With two paired PCs only one primes: the primary always may, the other only after the primary
+/// has been unreachable for PEER_TAKEOVER_SECS.
+fn window_priming_allowed_here(store: &AccountStore) -> bool {
+    if !store.settings.two_pc_enabled || store.settings.two_pc_primary {
+        return true;
+    }
+    let status = two_pc::status();
+    if status.peer_online {
+        return false;
+    }
+    let last_contact = status.peer_seen_at.unwrap_or(0).max(process_started_at());
+    chrono::Utc::now().timestamp() - last_contact >= PEER_TAKEOVER_SECS
+}
+
+fn idle_window_prime_due(
+    account: &Account,
+    five_hour_left: i32,
+    five_hour_reset_at: Option<i64>,
+    primary_window_seconds: Option<i64>,
+    now_ts: i64,
+) -> WindowPrimeDue {
+    let prime = &account.window_priming;
+    if !account.is_chatgpt_oauth() || !prime.five_hour_enabled || prime.weekly_enabled {
+        return WindowPrimeDue::default();
+    }
+    let (Some(reset_at), Some(window)) = (five_hour_reset_at, primary_window_seconds) else {
+        return WindowPrimeDue::default();
+    };
+    if window <= 0 || window > 6 * 3600 || five_hour_left < 100 {
+        return WindowPrimeDue::default();
+    }
+    if reset_at - now_ts < window - IDLE_WINDOW_SLACK_SECS {
+        return WindowPrimeDue::default();
+    }
+    let cooled_down = prime
+        .last_attempt_at
+        .map_or(true, |t| now_ts - t.timestamp() >= IDLE_PRIME_COOLDOWN_SECS);
+    if !cooled_down {
+        return WindowPrimeDue::default();
+    }
+    WindowPrimeDue {
+        five_hour_reset_at: Some(reset_at),
+        ..WindowPrimeDue::default()
     }
 }
 
@@ -2891,6 +2953,7 @@ pub fn start_quota_refresh(
                             updated_at: updated,
                             window_expired: expired,
                             plus_watch,
+                            prime_enabled: a.window_priming.enabled(),
                             prime_due: window_prime_due(a, now_ts),
                         }
                     })
@@ -2903,6 +2966,7 @@ pub fn start_quota_refresh(
                     .iter()
                     .filter(|target| {
                         target.plus_watch
+                            || target.prime_enabled
                             || target.prime_due.any()
                             || (enabled && target.window_expired)
                     })
@@ -3022,15 +3086,39 @@ pub fn start_quota_refresh(
                 {
                     Ok((usage_before_prime, _)) => {
                         let mut usage = usage_before_prime;
-                        if target.prime_due.any() {
+                        let prime_due = {
+                            let now_ts = chrono::Utc::now().timestamp();
+                            match store.lock() {
+                                Ok(s) if window_priming_allowed_here(&s) => {
+                                    if target.prime_due.any() {
+                                        target.prime_due.clone()
+                                    } else {
+                                        s.accounts
+                                            .get(id)
+                                            .map(|a| {
+                                                idle_window_prime_due(
+                                                    a,
+                                                    usage.five_hour_left,
+                                                    usage.five_hour_reset_at,
+                                                    usage.primary_window_seconds,
+                                                    now_ts,
+                                                )
+                                            })
+                                            .unwrap_or_default()
+                                    }
+                                }
+                                _ => WindowPrimeDue::default(),
+                            }
+                        };
+                        if prime_due.any() {
                             let quota_available = usage.five_hour_left > 0 && usage.weekly_left > 0;
                             if quota_available {
                                 println!(
                                     "[WindowPrime] {} 到点，发送一次最小 Codex 请求（5h={} weekly={} bootstrap={}）",
                                     name,
-                                    target.prime_due.five_hour_reset_at.is_some(),
-                                    target.prime_due.weekly_reset_at.is_some(),
-                                    target.prime_due.bootstrap_request_id.is_some()
+                                    prime_due.five_hour_reset_at.is_some(),
+                                    prime_due.weekly_reset_at.is_some(),
+                                    prime_due.bootstrap_request_id.is_some()
                                 );
                                 // 先持久化 reset_at 占位，再发真实请求。保存失败或已被另一轮
                                 // 抢先占位时都不发送，保证同一窗口最多一次。
@@ -3039,7 +3127,7 @@ pub fn start_quota_refresh(
                                         .accounts
                                         .get_mut(id)
                                         .map(|acc| {
-                                            reserve_window_prime_attempt(acc, &target.prime_due)
+                                            reserve_window_prime_attempt(acc, &prime_due)
                                         })
                                         .unwrap_or(false);
                                     if reserved {
@@ -3079,7 +3167,7 @@ pub fn start_quota_refresh(
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         true,
                                                         None,
@@ -3121,7 +3209,7 @@ pub fn start_quota_refresh(
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         false,
                                                         Some(error),
@@ -3143,7 +3231,7 @@ pub fn start_quota_refresh(
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         false,
                                                         Some(error),
@@ -3166,7 +3254,7 @@ pub fn start_quota_refresh(
                                     if let Some(acc) = s.accounts.get_mut(id) {
                                         record_window_prime_result(
                                             acc,
-                                            &target.prime_due,
+                                            &prime_due,
                                             true,
                                             false,
                                             Some(reason),
@@ -6790,6 +6878,38 @@ mod tests {
     fn quota_refresh_never_allows_local_token_refresh() {
         assert!(!allow_local_refresh_for_quota(true));
         assert!(!allow_local_refresh_for_quota(false));
+    }
+
+    #[test]
+    fn idle_window_prime_due_detects_rolling_unstarted_window_with_cooldown() {
+        let now = Utc::now();
+        let ts = now.timestamp();
+        let five = 5 * 3600;
+        let mut account = test_account("idle", "workspace-1", "rt-1");
+        account.kind = account::AccountKind::ChatgptOauth;
+        account.window_priming.five_hour_enabled = true;
+
+        let due = idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts);
+        assert_eq!(due.five_hour_reset_at, Some(ts + five));
+        // Started window: fixed reset_at earlier than now + 5h.
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + 4 * 3600), Some(five), ts).any());
+        // Already consumed.
+        assert!(!idle_window_prime_due(&account, 99, Some(ts + five), Some(five), ts).any());
+        // Missing reset_at / window length.
+        assert!(!idle_window_prime_due(&account, 100, None, Some(five), ts).any());
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), None, ts).any());
+        // Weekly-mode accounts are not handled here.
+        account.window_priming.weekly_enabled = true;
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        account.window_priming.weekly_enabled = false;
+        // Cooldown.
+        account.window_priming.last_attempt_at = Some(now - chrono::Duration::minutes(10));
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        account.window_priming.last_attempt_at = Some(now - chrono::Duration::minutes(40));
+        assert!(idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        // Disabled.
+        account.window_priming.five_hour_enabled = false;
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
     }
 
     #[test]
