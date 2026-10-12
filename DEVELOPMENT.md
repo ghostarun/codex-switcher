@@ -160,7 +160,7 @@ has instead.)
 
 Pairing is optional and limited to this PC plus one authenticated Tailscale peer.
 The UI has a Two-PC section in Settings and a live status panel. The terminal
-command `codex_switcher active` shows both PCs, selected defaults, actual open
+command `codexswitcher active` shows both PCs, selected defaults, actual open
 connections, last completed requests and tool versions. Actual existing
 connections take precedence over the machine priority; ThinkStation's primary
 flag is only an idle/simultaneous-start tiebreak. Automatic separation updates
@@ -209,7 +209,7 @@ Legion, never lab/robotics compatibility.
 Claude subscription usage appears below the Codex account list on Dashboard and
 Accounts. It reads the local Claude Code login (`CLAUDE_CONFIG_DIR` or
 `~/.claude/.credentials.json`) and uses the same read-only OAuth usage endpoint
-already used by `codex_switcher usage`. Tokens remain in the Rust backend; no
+already used by `codexswitcher usage`. Tokens remain in the Rust backend; no
 Claude credentials are imported, switched, renewed or shared between PCs.
 Session, weekly and available model-specific windows show used/remaining
 percentages and local reset times. Missing quota is shown as unavailable.

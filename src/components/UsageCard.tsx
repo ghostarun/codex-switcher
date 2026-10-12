@@ -1,5 +1,4 @@
 import { UsageDisplay } from '../hooks/useUsage';
-import { useCountdown } from '../hooks/useCountdown';
 import { displayResetText } from '../utils/englishQuotaText';
 import './UsageCard.css';
 
@@ -8,6 +7,28 @@ interface UsageCardProps {
     loading: boolean;
     error: string | null;
     onRefresh: () => void;
+}
+
+const IST_TIME = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+});
+const IST_DAY = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+});
+
+/** Exact reset time in IST, e.g. "07:42 IST" today or "Oct 18 13:14 IST" on other days. */
+function formatResetIst(resetAt?: number): string {
+    if (!resetAt || resetAt <= 0) return '';
+    const date = new Date(resetAt * 1000);
+    const sameDay = IST_DAY.format(date) === IST_DAY.format(new Date());
+    return sameDay
+        ? `${IST_TIME.format(date)} IST`
+        : `${IST_DAY.format(date)} ${IST_TIME.format(date)} IST`;
 }
 
 
@@ -36,8 +57,6 @@ export function UsageCard({ usage, loading, error, onRefresh }: UsageCardProps) 
         return null;
     }
 
-    const fiveHourTimeLeft = useCountdown(usage.five_hour_reset_at);
-    const weeklyTimeLeft = useCountdown(usage.weekly_reset_at);
     const isFree = usage.plan_type === 'free';
 
     return (
@@ -45,7 +64,7 @@ export function UsageCard({ usage, loading, error, onRefresh }: UsageCardProps) 
             {/* 5h quota / free limit */}
             <div className="usage-row">
                 <span className="usage-label">{isFree ? 'Limit' : '5h Quota'}</span>
-                <span className="usage-reset">{displayResetText(fiveHourTimeLeft || usage.five_hour_reset)}</span>
+                <span className="usage-reset">{formatResetIst(usage.five_hour_reset_at) || displayResetText(usage.five_hour_reset)}</span>
                 <span className="usage-percent">{usage.five_hour_left}%</span>
             </div>
             <div className="meter-bar">
@@ -60,7 +79,7 @@ export function UsageCard({ usage, loading, error, onRefresh }: UsageCardProps) 
                 <>
                     <div className="usage-row">
                         <span className="usage-label">Weekly Quota</span>
-                        <span className="usage-reset">{displayResetText(weeklyTimeLeft || usage.weekly_reset)}</span>
+                        <span className="usage-reset">{formatResetIst(usage.weekly_reset_at) || displayResetText(usage.weekly_reset)}</span>
                         <span className="usage-percent">{usage.weekly_left}%</span>
                     </div>
                     <div className="meter-bar">
