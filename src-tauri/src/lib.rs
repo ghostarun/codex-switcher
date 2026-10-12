@@ -2373,10 +2373,8 @@ fn window_priming_allowed_here(store: &AccountStore) -> bool {
     if !store.settings.two_pc_enabled || store.settings.two_pc_primary {
         return true;
     }
+    // peer_online only means the tailnet sees the peer, not that its switcher answers; decide by contact.
     let status = two_pc::status();
-    if status.peer_online {
-        return false;
-    }
     let last_contact = status.peer_seen_at.unwrap_or(0).max(process_started_at());
     chrono::Utc::now().timestamp() - last_contact >= PEER_TAKEOVER_SECS
 }
