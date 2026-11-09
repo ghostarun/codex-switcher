@@ -87,7 +87,7 @@ function ClaudeAccountMeters({ accountId, label, showFable, showResets, brokerAc
         <>
             <div className="qo-section" title={error ?? usage?.account}>{label} {!brokerAccount && <ClaudeT3Status accountId={accountId} />}{error && <span className="qo-stale">{usage ? ' · stale' : ' · unavailable'}</span>}</div>
             {brokerAccount && <div className="qo-broker-tags">
-                {brokerAccount.threads > 0 && <span>{brokerAccount.activeTurns > 0 ? 'Active in T3' : 'Current in T3'} · {brokerAccount.threads} threads</span>}
+                {brokerAccount.threads > 0 && <span>{brokerAccount.activeTurns > 0 ? 'Active in T3' : 'Current in T3'} · {brokerAccount.threads} {brokerAccount.threads === 1 ? 'thread' : 'threads'}</span>}
                 {brokerAccount.limit.state === 'stopped' && <span>Stopped until {istTime(brokerAccount.limit.until)}</span>}
                 {brokerAccount.isNext && <span>Next</span>}
             </div>}
@@ -277,7 +277,7 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
             {widget.show_codex && !codexAccounts.length && <div className="qo-section">No Codex account available</div>}
             {widget.show_claude && visibleClaudeAccounts.map(account => <ClaudeAccountMeters key={account.id} accountId={account.id} label={`Claude ${account.label}`} showFable={widget.show_fable} showResets={widget.show_resets} brokerAccount={broker?.accounts?.find(a=>a.switcherId===account.id)} initialUsage={widget.claude_account_mode === 'smart' ? claudeReadings.current.raw[account.id] : null} />)}
             {widget.show_claude && widget.claude_account_mode === 'smart' && smartClaude?.limited.map(({account,until}) => <div className="qo-limited-chip" key={account.id} title={broker?.accounts?.find(a=>a.switcherId===account.id)?.limit.state === 'stopped' ? `Stopped until ${istTime(until == null ? null : until*1000)}` : undefined}>Acct {['default','secondary','tertiary'].indexOf(account.id)+1} · back {istTime(until == null ? null : until*1000)}</div>)}
-            {widget.show_claude && broker && brokerSwapLine(broker) && <div className="qo-swap-line" title={`${brokerSwapLine(broker)} IST · ${broker.recent?.[0]?.title ?? broker.upcoming?.[0]?.title ?? ''}`}>{brokerSwapLine(broker)}</div>}
+            {widget.show_claude && broker && brokerSwapLine(broker) && <div className="qo-swap-line" title={`${brokerSwapLine(broker)} IST`}>{brokerSwapLine(broker)}</div>}
             {widget.show_claude && widget.t3_broker_integration && !broker && <div className="qo-broker-off" title={brokerStatus?.reason}>Broker off</div>}
             {widget.show_claude && !visibleClaudeAccounts.length && <div className="qo-section">No Claude account available</div>}
         </div>

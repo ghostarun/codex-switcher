@@ -42,4 +42,32 @@ mod tests {
         r.profiles[0].active_threads=2;
         assert!(!fresh(&r,now));
     }
+    // Opt-in cross-repository contract test. A broker fixture writer owns the
+    // live PID and file; the child test isolates HOME without mutating this
+    // process's environment or touching the operator's account directories.
+    #[test]
+    fn claude_t3_broker_legacy_file_passes_existing_checks() {
+        let Some(home) = std::env::var_os("BROKER_LEGACY_HOME") else {
+            eprintln!("BROKER_LEGACY_HOME not set; cross-repository fixture not requested");
+            return;
+        };
+        if std::env::var_os("BROKER_LEGACY_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "claude_t3::tests::claude_t3_broker_legacy_file_passes_existing_checks", "--nocapture"])
+                .env("HOME", &home).env("BROKER_LEGACY_CHILD", "1")
+                .output().expect("start isolated legacy reader test");
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            println!("Broker-written legacy JSON passed the production Rust reader in isolated HOME");
+            return;
+        }
+        assert_eq!(dirs::home_dir().unwrap(), std::path::PathBuf::from(home));
+        let status = get_claude_t3_status();
+        assert!(status.connected, "real broker fixture PID, timestamp and v1 format must be accepted");
+        assert_eq!(status.profiles.len(), 3, "all canonical account directories must survive validation");
+        let active = status.profiles.iter().find(|p| p.id == "default").unwrap();
+        assert_eq!((active.selected_threads, active.active_threads), (1, 1));
+        assert!(status.profiles.iter().filter(|p| p.id != "default")
+            .all(|p| p.selected_threads == 0 && p.active_threads == 0));
+    }
+
 }
