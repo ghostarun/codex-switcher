@@ -30,6 +30,7 @@ mod claude_usage;
 mod claude_auth;
 mod claude_accounts;
 mod claude_t3;
+mod t3_broker;
 mod claude_priming;
 mod scheduler;
 pub mod sentinel;
@@ -6929,6 +6930,7 @@ pub fn run() {
             claude_auth::start_claude_login,
             claude_accounts::get_claude_accounts,
             claude_t3::get_claude_t3_status,
+            t3_broker::get_t3_broker_status,
             claude_accounts::get_claude_handoff_settings,
             claude_accounts::set_claude_handoff_enabled,
             update_settings,

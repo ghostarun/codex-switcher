@@ -1,4 +1,4 @@
-import { activeClaudeIds, selectWidgetAccounts, type ClaudeActivity } from './widgetAccounts';
+import { activeClaudeIds, selectWidgetAccounts, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, type BrokerStatus, type BrokerAccount, type SmartState, type SlotUsage, type ClaudeActivity } from './widgetAccounts';
 import { ClaudeT3Status } from './ClaudeT3Status';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -57,8 +57,8 @@ function Meter({ name, ariaName, left, resetAt, weekly, showReset }: { name: str
     );
 }
 
-function ClaudeAccountMeters({ accountId, label, showFable, showResets }: { accountId: string; label: string; showFable: boolean; showResets: boolean }) {
-    const [usage, setUsage] = useState<ClaudeUsageData | null>(null);
+function ClaudeAccountMeters({ accountId, label, showFable, showResets, brokerAccount, initialUsage }: { accountId: string; label: string; showFable: boolean; showResets: boolean; brokerAccount?: BrokerAccount; initialUsage?: ClaudeUsageData | null }) {
+    const [usage, setUsage] = useState<ClaudeUsageData | null>(initialUsage ?? null);
     const [error, setError] = useState<string | null>(null);
     useEffect(() => {
         let active = true;
@@ -85,7 +85,12 @@ function ClaudeAccountMeters({ accountId, label, showFable, showResets }: { acco
     const fable = toMeter(find(l => /fable/i.test(l)));
     return (
         <>
-            <div className="qo-section" title={error ?? usage?.account}>{label} <ClaudeT3Status accountId={accountId} />{error && <span className="qo-stale">{usage ? ' · stale' : ' · unavailable'}</span>}</div>
+            <div className="qo-section" title={error ?? usage?.account}>{label} {!brokerAccount && <ClaudeT3Status accountId={accountId} />}{error && <span className="qo-stale">{usage ? ' · stale' : ' · unavailable'}</span>}</div>
+            {brokerAccount && <div className="qo-broker-tags">
+                {brokerAccount.threads > 0 && <span>{brokerAccount.activeTurns > 0 ? 'Active in T3' : 'Current in T3'} · {brokerAccount.threads} threads</span>}
+                {brokerAccount.limit.state === 'stopped' && <span>Stopped until {istTime(brokerAccount.limit.until)}</span>}
+                {brokerAccount.isNext && <span>Next</span>}
+            </div>}
             <div className="qo-values">
                 <Meter name="5H" ariaName={`${label} 5-hour quota`} showReset={showResets} {...session} />
                 <Meter name="7D" ariaName={`${label} weekly quota`} showReset={showResets} weekly {...weekly} />
@@ -108,6 +113,11 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
     const [dock, setDock] = useState<'left' | 'right' | null>(null);
     const [claudeAccounts, setClaudeAccounts] = useState<{ id: string; label: string }[]>([]);
     const [claudeActivity, setClaudeActivity] = useState<ClaudeActivity | null>(null);
+    const [brokerStatus, setBrokerStatus] = useState<BrokerStatus | null>(null);
+    const smartState = useRef<{codex: SmartState | null; claude: SmartState | null}>({codex:null,claude:null});
+    const claudeReadings = useRef<{at:number;usage:SlotUsage[];raw:Record<string,ClaudeUsageData | null>}>({at:0,usage:[],raw:{}});
+    const [smartCodex, setSmartCodex] = useState<ReturnType<typeof selectSmartAccounts<Account>> | null>(null);
+    const [smartClaude, setSmartClaude] = useState<ReturnType<typeof selectSmartAccounts<{id:string;label:string}>> | null>(null);
 
     useEffect(() => {
         if (!embedded) {
@@ -115,7 +125,10 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
             document.body.classList.add('is-quota-overlay');
         }
         let mounted = true;
+        let refreshing = false;
         const refresh = async () => {
+            if (refreshing) return;
+            refreshing = true;
             try {
                 const [accounts, currentId, proxy, history, sync, settings, activity, claudeProfiles, t3Status] = await Promise.all([
                     invoke<Account[]>('get_accounts'),
@@ -140,7 +153,39 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                 const account = routed
                     ? live ?? (verified ? accounts.find(a => a.id === latest.account_id) : null) ?? selected
                     : accounts.find(a => a.id === sync.matching_id) ?? accounts.find(a => a.is_session_anchor) ?? selected;
-                if (mounted) setWidget({ ...DEFAULT_WIDGET, ...settings.widget });
+                const options = {...DEFAULT_WIDGET,...settings.widget};
+                const [broker, next] = await Promise.all([
+                    options.t3_broker_integration ? invoke<BrokerStatus>('get_t3_broker_status').catch(() => null) : Promise.resolve(null),
+                    options.codex_account_mode === 'smart' ? invoke<{candidates:{id:string}[]}>('get_next_account_options').catch(() => ({candidates:[]})) : Promise.resolve({candidates:[]}),
+                ]);
+                if (!mounted) return;
+                const fresh = freshBroker(broker);
+                if (options.claude_account_mode === 'smart' && Date.now() - claudeReadings.current.at >= 60_000) {
+                    const raw: Record<string,ClaudeUsageData | null> = {};
+                    const usage = await Promise.all(claudeProfiles.map(async profile => {
+                        const u = await invoke<ClaudeUsageData>('get_claude_usage',{accountId:profile.id,force:false})
+                            .catch(() => invoke<ClaudeUsageData | null>('get_last_claude_usage',{accountId:profile.id}).catch(() => null));
+                        raw[profile.id] = u;
+                        const session = u?.windows.find(w=>w.label.startsWith('Session'));
+                        const weekly = u?.windows.find(w=>w.label === 'Weekly · all models');
+                        const reset = (s?:string|null) => s && Number.isFinite(Date.parse(s)) ? Date.parse(s)/1000 : null;
+                        return {id:profile.id,left5:session ? 100-session.used_percent : undefined,left7:weekly ? 100-weekly.used_percent : undefined,reset5:reset(session?.resets_at),reset7:reset(weekly?.resets_at)};
+                    }));
+                    claudeReadings.current={at:Date.now(),usage,raw};
+                }
+                if (!mounted) return;
+                if (options.codex_account_mode === 'smart') {
+                    const candidates = accounts.filter(a => a.id === account?.id || a.kind === 'chatgpt_oauth' || !a.kind || a.kind === 'legacy');
+                    const usage = candidates.map(a => ({id:a.id,left5:a.cached_quota?.five_hour_left,left7:a.cached_quota?.weekly_left,reset5:a.cached_quota?.five_hour_reset_at,reset7:a.cached_quota?.weekly_reset_at}));
+                    const result = selectSmartAccounts({accounts:candidates,count:options.codex_account_count,activeIds:account ? [account.id] : [],priorityIds:next.candidates.map(a=>a.id),usage,previous:smartState.current.codex});
+                    smartState.current.codex=result.state;setSmartCodex(result);
+                } else {smartState.current.codex=null;setSmartCodex(null);}
+                if (options.claude_account_mode === 'smart') {
+                    const result = selectSmartAccounts({accounts:claudeProfiles,count:options.claude_account_count,activeIds:fresh ? brokerActiveIds(fresh) : activeClaudeIds(t3Status),priorityIds:claudeUsagePriority(claudeReadings.current.usage),usage:claudeReadings.current.usage,broker:fresh,previous:smartState.current.claude});
+                    smartState.current.claude=result.state;setSmartClaude(result);
+                } else {smartState.current.claude=null;setSmartClaude(null);}
+                setBrokerStatus(broker);
+                setWidget(options);
                 if (mounted) { setClaudeAccounts(claudeProfiles); setClaudeActivity(t3Status); }
                 if (mounted) setData({
                     accounts,
@@ -149,8 +194,8 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                     identityMode: settings.quota_widget_identity === 'emoji' ? 'emoji' : 'number',
                 });
             } catch {
-                if (mounted) setData({ accounts: [], account: null, source: 'UNAVAILABLE', identityMode: 'number' });
-            }
+                if (mounted) {setBrokerStatus(null);setData({ accounts: [], account: null, source: 'UNAVAILABLE', identityMode: 'number' });}
+            } finally { refreshing = false; }
         };
         void refresh();
         const timer = window.setInterval(refresh, 10_000);
@@ -186,13 +231,14 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
         return () => observer.disconnect();
     }, [embedded, widget.scale, dock]);
 
-    const codexAccounts = selectWidgetAccounts(
+    const broker = widget.t3_broker_integration ? freshBroker(brokerStatus) : null;
+    const codexAccounts = widget.codex_account_mode === 'smart' ? smartCodex?.accounts ?? [] : selectWidgetAccounts(
         data.accounts.filter(a => a.id === data.account?.id || a.kind === 'chatgpt_oauth' || !a.kind || a.kind === 'legacy'),
         widget.codex_account_mode, widget.codex_account_count, widget.codex_account_ids,
         [data.account?.id ?? '', ...[...data.accounts].filter(a => !a.is_logged_out).sort((a, b) => Date.parse(b.last_used ?? '') - Date.parse(a.last_used ?? '')).map(a => a.id)],
     );
-    const visibleClaudeAccounts = selectWidgetAccounts(claudeAccounts, widget.claude_account_mode,
-        widget.claude_account_count, widget.claude_account_ids, activeClaudeIds(claudeActivity));
+    const visibleClaudeAccounts = widget.claude_account_mode === 'smart' ? smartClaude?.accounts ?? [] : selectWidgetAccounts(claudeAccounts, widget.claude_account_mode,
+        widget.claude_account_count, widget.claude_account_ids, broker ? brokerActiveIds(broker) : activeClaudeIds(claudeActivity));
     const identity = (account: Account) => data.identityMode === 'emoji'
         ? account.widget_emoji ?? (account.widget_number ? `#${account.widget_number}` : compactAccountName(account.name))
         : account.widget_number ? `#${account.widget_number}` : compactAccountName(account.name);
@@ -227,8 +273,12 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                     </div>
                 </div>;
             })}
+            {widget.show_codex && widget.codex_account_mode === 'smart' && smartCodex?.limited.map(({account,until}) => <div className="qo-limited-chip" key={account.id}>Acct {account.widget_number ?? compactAccountName(account.name)} · back {istTime(until == null ? null : until*1000)}</div>)}
             {widget.show_codex && !codexAccounts.length && <div className="qo-section">No Codex account available</div>}
-            {widget.show_claude && visibleClaudeAccounts.map(account => <ClaudeAccountMeters key={account.id} accountId={account.id} label={`Claude ${account.label}`} showFable={widget.show_fable} showResets={widget.show_resets} />)}
+            {widget.show_claude && visibleClaudeAccounts.map(account => <ClaudeAccountMeters key={account.id} accountId={account.id} label={`Claude ${account.label}`} showFable={widget.show_fable} showResets={widget.show_resets} brokerAccount={broker?.accounts?.find(a=>a.switcherId===account.id)} initialUsage={widget.claude_account_mode === 'smart' ? claudeReadings.current.raw[account.id] : null} />)}
+            {widget.show_claude && widget.claude_account_mode === 'smart' && smartClaude?.limited.map(({account,until}) => <div className="qo-limited-chip" key={account.id} title={broker?.accounts?.find(a=>a.switcherId===account.id)?.limit.state === 'stopped' ? `Stopped until ${istTime(until == null ? null : until*1000)}` : undefined}>Acct {['default','secondary','tertiary'].indexOf(account.id)+1} · back {istTime(until == null ? null : until*1000)}</div>)}
+            {widget.show_claude && broker && brokerSwapLine(broker) && <div className="qo-swap-line" title={`${brokerSwapLine(broker)} IST · ${broker.recent?.[0]?.title ?? broker.upcoming?.[0]?.title ?? ''}`}>{brokerSwapLine(broker)}</div>}
+            {widget.show_claude && widget.t3_broker_integration && !broker && <div className="qo-broker-off" title={brokerStatus?.reason}>Broker off</div>}
             {widget.show_claude && !visibleClaudeAccounts.length && <div className="qo-section">No Claude account available</div>}
         </div>
     );

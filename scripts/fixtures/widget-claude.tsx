@@ -11,7 +11,18 @@ const reset = new Date(Date.now() + 3.5 * 3600_000).toISOString();
 const week = new Date(Date.now() + 4.5 * 86400_000).toISOString();
 const account = { id: 'demo', name: 'Example account', widget_number: 2, cached_quota: {five_hour_left: 68, weekly_left: 82, five_hour_reset_at: Date.parse(reset)/1000, weekly_reset_at: Date.parse(week)/1000} };
 const accounts = [account, { ...account, id: 'demo2', name: 'Second Codex', widget_number: 3 }, { ...account, id: 'demo3', name: 'Third Codex', widget_number: 4 }];
-let options = { ...DEFAULT_WIDGET, show_claude: true, show_fable: true };
+const params = new URLSearchParams((window as unknown as {widgetFixtureSearch?:string}).widgetFixtureSearch ?? location.search);
+const brokerFixture = params.get('broker');
+const widgetOnly = params.has('widget');
+let options = { ...DEFAULT_WIDGET, show_claude: true, show_fable: !brokerFixture,
+ ...(brokerFixture && brokerFixture !== 'off' ? {t3_broker_integration:brokerFixture !== 'off',codex_account_mode:'smart' as const,claude_account_mode:'smart' as const,codex_account_count:1,claude_account_count:2} : {}) };
+const generatedAt = new Date().toISOString();
+const brokerStatus = {available:true,connected:true,generatedAt,version:1,brokerPid:123,state:'automatic',versionVerified:true,
+ accounts:[
+ {instanceId:'claude-work',switcherId:'default',activeTurns:0,threads:2,limit:{state:'stopped',until:'2026-11-10T23:10:00Z'},tier:null,rank:null,isNext:false},
+ {instanceId:'claude-switcher-secondary',switcherId:'secondary',activeTurns:2,threads:3,limit:{state:'available',until:null},tier:'normal',rank:2,isNext:false},
+ {instanceId:'claude-switcher-tertiary',switcherId:'tertiary',activeTurns:0,threads:0,limit:{state:'available',until:null},tier:'use-first',rank:1,isNext:true}],
+ recent:[{at:'2026-11-09T21:02:00Z',kind:'moved',title:'Widget integration',from:'default',to:'tertiary'}],upcoming:[]};
 let unavailable = false;
 const fixture = { secondUnavailable: new URLSearchParams(location.search).has('missing'), failAll: false, calls: [] as {command:string;accountId?:string}[] };
 (window as unknown as {claudeFixture: typeof fixture}).claudeFixture = fixture;
@@ -36,6 +47,8 @@ window.__TAURI_INTERNALS__ = {
     case 'plugin:event|emit': emit(args!.event!);return null;
     case 'get_claude_handoff_settings': return {enabled:true};
     case 'set_claude_handoff_enabled': return null;
+    case 'get_t3_broker_status': return brokerFixture === 'stale' ? {available:false,reason:'Broker status expired'} : brokerStatus;
+    case 'get_next_account_options': return {candidates:[{id:'demo2'},{id:'demo3'}]};
     case 'get_claude_t3_status': return {connected:true,profiles:[{id:'default',selected_threads:0,active_threads:0},{id:'secondary',selected_threads:1,active_threads:1}]};
     case 'get_claude_accounts': return [{id:'default',label:'Account 1',config_dir:'/example/.claude'},{id:'secondary',label:'Account 2',config_dir:'/example/.codex-switcher/claude-accounts/secondary'},{id:'tertiary',label:'Account 3',config_dir:'/example/.codex-switcher/claude-accounts/tertiary'}];
     case 'start_claude_login': await new Promise(resolve=>setTimeout(resolve,100));fixture.secondUnavailable=false;emit('claude-accounts-updated');return null;
@@ -43,7 +56,7 @@ window.__TAURI_INTERNALS__ = {
     case 'get_claude_usage':
       if(fixture.failAll||unavailable) throw 'Claude usage is temporarily unreachable';
       if(args?.accountId==='secondary'&&fixture.secondUnavailable) throw 'No local Claude Code login';
-      return {account:args?.accountId==='secondary'?'second@example.com':'example@company.com',plan:'team',rate_limit_tier:'default_raven',updated_at:new Date().toISOString(),windows:[{label:'Session · 5 hours',used_percent:8,resets_at:reset},{label:'Weekly · all models',used_percent:45,resets_at:week},{label:'Weekly · Fable',used_percent:0,resets_at:week,weekly_allowance_percent:50}]};
+      return {account:args?.accountId==='secondary'?'second@example.com':'example@company.com',plan:'team',rate_limit_tier:'default_raven',updated_at:new Date().toISOString(),windows:[{label:'Session · 5 hours',used_percent:brokerFixture && args?.accountId==='default'?100:8,resets_at:reset},{label:'Weekly · all models',used_percent:45,resets_at:week},{label:'Weekly · Fable',used_percent:0,resets_at:week,weekly_allowance_percent:50}]};
     case 'get_priming_monitor': return {monitor:{last_check_at:new Date().toISOString(),owner:'primary_pc',events:[]},local_owner:false,claude_local_owner:true,mode:'off',accounts:[],claude_accounts:[{profile_id:'default',label:'Claude Account 1',account:'first@example.com',enabled:true,status:'watching',last_check_at:new Date().toISOString(),last_success_at:null,last_error:null,reset_at:reset},{profile_id:'secondary',label:'Claude Account 2',account:'second@example.com',enabled:true,status:'success',last_check_at:new Date().toISOString(),last_success_at:new Date().toISOString(),last_error:null,reset_at:reset}]};
     case 'get_accounts': return accounts;
     case 'get_current_account_id': return 'demo';
@@ -58,6 +71,7 @@ window.__TAURI_INTERNALS__ = {
 };
 function Preview() {
  const [settings,setSettings] = useState(options);
+ if (widgetOnly) return <QuotaOverlay />;
  return <main style={{padding:24,maxWidth:1120,margin:'auto',color:'#eee'}}>
  <h2>Widget &amp; Claude limits · synthetic preview</h2>
  <ClaudeUsage />

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 export type WidgetOptions = {
   enabled: boolean;
+  t3_broker_integration: boolean;
   visibility: 't3' | 'codex' | 'either' | 'always';
   always_on_top: boolean;
   scale: number;
@@ -9,15 +10,15 @@ export type WidgetOptions = {
   show_claude: boolean;
   show_fable: boolean;
   show_resets: boolean;
-  codex_account_mode: 'active' | 'selected';
-  claude_account_mode: 'active' | 'selected';
+  codex_account_mode: 'active' | 'selected' | 'smart';
+  claude_account_mode: 'active' | 'selected' | 'smart';
   codex_account_count: number;
   claude_account_count: number;
   codex_account_ids: string[];
   claude_account_ids: string[];
 };
 export const DEFAULT_WIDGET: WidgetOptions = {
-  enabled: true, visibility: 't3', always_on_top: true, scale: 1, opacity: .94,
+  t3_broker_integration: false, enabled: true, visibility: 't3', always_on_top: true, scale: 1, opacity: .94,
   show_codex: true, show_claude: true, show_fable: false, show_resets: true,
   codex_account_mode: 'active', claude_account_mode: 'active',
   codex_account_count: 1, claude_account_count: 1,
@@ -25,7 +26,7 @@ export const DEFAULT_WIDGET: WidgetOptions = {
 };
 export function WidgetSettings({ value, onChange, children, accounts = [] }: { accounts?: { id: string; name: string }[]; value: WidgetOptions; onChange: (value: WidgetOptions) => void; children?: ReactNode }) {
   const update = <K extends keyof WidgetOptions>(key: K, next: WidgetOptions[K]) => onChange({ ...value, [key]: next });
-  const toggle = (key: 'enabled' | 'always_on_top' | 'show_codex' | 'show_claude' | 'show_fable' | 'show_resets', label: string, description: string) =>
+  const toggle = (key: 't3_broker_integration' | 'enabled' | 'always_on_top' | 'show_codex' | 'show_claude' | 'show_fable' | 'show_resets', label: string, description: string) =>
     <div className="setting-item" key={key}><div className="setting-info"><span className="setting-label">{label}</span><span className="setting-desc">{description}</span></div><label className="toggle"><input type="checkbox" aria-label={label} checked={value[key]} onChange={e => update(key, e.target.checked)} /><span className="toggle-slider" /><span className={`toggle-text ${value[key] ? 'on' : ''}`}>{value[key] ? 'On' : 'Off'}</span></label></div>;
   const accountControls = (provider: 'codex' | 'claude', candidates: { id: string; name: string }[]) => {
     const label = provider === 'codex' ? 'Codex' : 'Claude';
@@ -42,7 +43,7 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
         </select></div>
       <div className="setting-item"><div className="setting-info"><span className="setting-label">{label} account selection</span><span className="setting-desc">Active first follows automatic switches. Extra slots show other accounts.</span></div>
         <select className="select-input" aria-label={`${label} account selection`} value={value[modeKey]} onChange={e => onChange({ ...value, [modeKey]: e.target.value, [idsKey]: fill(count) })}>
-          <option value="active">Active first · automatic</option><option value="selected">Choose accounts</option>
+          <option value="active">Active first · automatic</option><option value="selected">Choose accounts</option><option value="smart">Smart · active + next in line</option>
         </select></div>
       {value[modeKey] === 'selected' && Array.from({ length: Math.min(count, candidates.length) }, (_, index) =>
         <div className="setting-item" key={index}><span className="setting-label">{label} slot {index + 1}</span>
@@ -66,6 +67,7 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
     {toggle('show_claude', 'Claude limits', 'Show Claude subscription session and weekly quota remaining.')}
     {value.show_claude && accountControls('claude', ['default', 'secondary', 'tertiary'].map((id, index) => ({ id, name: `Claude Account ${index + 1}` })))}
     {value.show_claude && toggle('show_fable', 'Fable limit', 'Also show the weekly Fable allowance when your Claude plan reports one.')}
+    {toggle('t3_broker_integration', 'T3 broker integration', 'Live Claude status from the account broker.')}
     {toggle('show_resets', 'Reset countdowns', 'Display time remaining until each quota resets.')}
     <div className="setting-item"><div className="setting-info"><span className="setting-label">Size · {Math.round(value.scale * 100)}%</span></div><input aria-label="Widget size" type="range" min="80" max="180" step="10" value={value.scale * 100} onChange={e => update('scale', Number(e.target.value) / 100)} /></div>
     <div className="setting-item"><div className="setting-info"><span className="setting-label">Background opacity · {Math.round(value.opacity * 100)}%</span></div><input aria-label="Widget opacity" type="range" min="40" max="100" step="1" value={value.opacity * 100} onChange={e => update('opacity', Number(e.target.value) / 100)} /></div>

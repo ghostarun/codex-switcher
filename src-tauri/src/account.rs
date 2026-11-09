@@ -213,6 +213,7 @@ pub struct WidgetSettings {
     pub show_claude: bool,
     pub show_fable: bool,
     pub show_resets: bool,
+    pub t3_broker_integration: bool,
     pub codex_account_mode: String,
     pub claude_account_mode: String,
     pub codex_account_count: usize,
@@ -224,6 +225,7 @@ impl Default for WidgetSettings {
     fn default() -> Self {
         Self { enabled: true, visibility: "t3".into(), always_on_top: true,
             scale: 1.0, opacity: 0.94, show_codex: true, show_claude: true, show_fable: false, show_resets: true,
+            t3_broker_integration: false,
             codex_account_mode: "active".into(), claude_account_mode: "active".into(),
             codex_account_count: 1, claude_account_count: 1,
             codex_account_ids: vec![], claude_account_ids: vec!["default".into()] }
@@ -242,7 +244,7 @@ impl WidgetSettings {
             (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex),
             (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude),
         ] {
-            if !matches!(mode.as_str(), "active" | "selected") || !(1..=3).contains(&count) {
+            if !matches!(mode.as_str(), "active" | "selected" | "smart") || !(1..=3).contains(&count) {
                 return Err("Choose one to three accounts and a valid selection mode".into());
             }
             let unique: std::collections::HashSet<_> = ids.iter().collect();
@@ -2334,6 +2336,10 @@ mod tests {
         assert_eq!(widget.codex_account_mode, "active");
         assert_eq!(widget.claude_account_mode, "active");
         assert!(widget.validate().is_ok());
+        assert!(!widget.t3_broker_integration);
+        let mut smart=widget.clone();smart.codex_account_mode="smart".into();smart.claude_account_mode="smart".into();smart.t3_broker_integration=true;
+        assert!(smart.validate().is_ok());
+        assert!(serde_json::from_str::<super::WidgetSettings>(r#"{"t3_broker_integration":"yes"}"#).is_err());
         assert!(super::WidgetSettings::default().show_claude);
     }
 
