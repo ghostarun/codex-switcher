@@ -144,7 +144,7 @@ pub fn import_chatgpt_session(
                                     account: acc_clone,
                                     info,
                                 });
-                                println!("[SessionImport] 覆盖死号 {} (id={})", name, existing_id);
+                                println!("[SessionImport] Replacing inactive account {} (id={})", name, existing_id);
                             }
                         }
                         // 同 workspace 但活号 → 不覆盖
@@ -152,7 +152,7 @@ pub fn import_chatgpt_session(
                             errors.push(ImportError {
                                 source_path: path,
                                 reason: format!(
-                                    "已存在同 workspace 的活号 {}（跳过，活号不覆盖）",
+                                    "An active account already exists for this workspace: {}. Skipped to preserve its credentials.",
                                     name
                                 ),
                             });
@@ -179,7 +179,7 @@ pub fn import_chatgpt_session(
         }
         if !ok.is_empty() {
             if let Err(e) = store.save() {
-                eprintln!("[SessionImport] 保存 store 失败: {}", e);
+                eprintln!("[SessionImport] Could not save store: {}", e);
             }
         }
     }
@@ -200,7 +200,7 @@ pub fn import_chatgpt_session(
                 {
                     Ok(b) => b,
                     Err(e) => {
-                        eprintln!("[SessionImport] Server 不可达，跳过 push: {}", e);
+                        eprintln!("[SessionImport] Server unreachable; skipping push: {}", e);
                         return;
                     }
                 };
@@ -218,12 +218,12 @@ pub fn import_chatgpt_session(
                 };
                 match crate::remote_client::upsert_account(&base, &secret, &account_clone).await {
                     Ok(_) => pushed += 1,
-                    Err(e) => eprintln!("[SessionImport] push {} 失败: {}", account_clone.name, e),
+                    Err(e) => eprintln!("[SessionImport] Push {} failed: {}", account_clone.name, e),
                 }
             }
             if pushed > 0 {
                 println!(
-                    "[SessionImport] 导入后已推 {} 个 session 账号到 Server",
+                    "[SessionImport] Pushed {} session accounts to server after import",
                     pushed
                 );
                 let _ = app_clone.emit("accounts-updated", ());

@@ -97,13 +97,13 @@ pub fn enhance_error_hint(provider: RelayProvider, msg_lower: &str) -> Option<&'
         RelayProvider::Mimo => {
             if msg_lower.contains("websearchenabled is false") {
                 return Some(
-                    "MiMo Web Search Plugin 未激活；到 https://platform.xiaomimimo.com/#/console/plugin 开通后重新发起请求。",
+                    "MiMo Web Search Plugin is not enabled. Enable it at https://platform.xiaomimimo.com/#/console/plugin, then retry.",
                 );
             }
             if msg_lower.contains("reasoning_content") && msg_lower.contains("must be passed back")
             {
                 return Some(
-                    "MiMo thinking 模式要求历史里的 assistant 轮回传完整 reasoning_content；本机已通过 encrypted_content round-trip 修复，如仍报此错可能是 codex 版本不支持，升级 codex 到 0.130+。",
+                    "MiMo thinking mode requires complete reasoning_content for previous assistant turns. This app preserves it through encrypted_content. If this error persists, upgrade Codex to 0.130 or later.",
                 );
             }
             None
@@ -111,7 +111,7 @@ pub fn enhance_error_hint(provider: RelayProvider, msg_lower: &str) -> Option<&'
         RelayProvider::Glm => {
             if msg_lower.contains("prompt exceeds max length") || msg_lower.contains("1261") {
                 return Some(
-                    "GLM 上下文超长（错误码 1261）。Codex 收到本错误后会自动 compact 历史并重试，无需手动处理。",
+                    "GLM context window exceeded (error 1261). Codex will automatically compact the conversation and retry.",
                 );
             }
             None
@@ -119,7 +119,7 @@ pub fn enhance_error_hint(provider: RelayProvider, msg_lower: &str) -> Option<&'
         RelayProvider::DeepSeek => {
             if msg_lower.contains("insufficient_balance") || msg_lower.contains("余额不足") {
                 return Some(
-                    "DeepSeek 账户余额不足，前往 https://platform.deepseek.com/usage 充值后重试。",
+                    "Insufficient DeepSeek balance. Add credit at https://platform.deepseek.com/usage, then retry.",
                 );
             }
             None

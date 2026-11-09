@@ -137,7 +137,7 @@ pub async fn fetch(base: &str, key: &str) -> Result<RelayUsageCache, String> {
         .map_err(|_| "Kimi quota connection failed")?;
     if !response.status().is_success() {
         return Err(format!(
-            "Kimi 编程套餐额度查询失败：HTTP {}",
+            "Could not fetch Kimi Coding Plan quota: HTTP {}",
             response.status().as_u16()
         ));
     }

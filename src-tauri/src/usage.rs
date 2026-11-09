@@ -168,7 +168,7 @@ impl UsageFetcher {
                         let _ = resp.text().await;
                         let wait_ms = 1000u64 * (1u64 << attempt);
                         eprintln!(
-                            "[Usage] wham/usage HTTP {}，{}ms 后重试 ({}/3)",
+                            "[Usage] wham/usage HTTP {}; retrying in {}ms ({}/3)",
                             status.as_u16(),
                             wait_ms,
                             attempt + 2
@@ -184,7 +184,7 @@ impl UsageFetcher {
                     if attempt < 2 {
                         let wait_ms = 1000u64 * (1u64 << attempt);
                         eprintln!(
-                            "[Usage] wham/usage 网络错误，{}ms 后重试 ({}/3): {}",
+                            "[Usage] wham/usage network error; retrying in {}ms ({}/3): {}",
                             wait_ms,
                             attempt + 2,
                             e
@@ -337,7 +337,7 @@ impl UsageFetcher {
         let json: Value =
             serde_json::from_str(&text).map_err(|e| format!("Failed to parse JSON: {}", e))?;
 
-        // 检测 200 状态码下的软封号/停用响应，如 {"detail":{"code":"deactivated_workspace"}}
+        // 检测 200 Status code下的软封号/停用响应，如 {"detail":{"code":"deactivated_workspace"}}
         if let Some(detail_code) = json
             .get("detail")
             .and_then(|d| d.get("code"))
@@ -348,7 +348,7 @@ impl UsageFetcher {
                 || code_lower.contains("banned")
                 || code_lower.contains("suspended")
             {
-                println!("[Usage] 检测到账号停用: detail.code={}", detail_code);
+                println!("[Usage] Account deactivation detected: detail.code={}", detail_code);
                 return Err("ACCOUNT_BANNED:This account is banned (workspace deactivated).".to_string());
             }
         }
@@ -1519,7 +1519,7 @@ pub async fn consume_reset_credit(
     let parsed = serde_json::from_str::<Value>(&raw).ok();
 
     if !status.is_success() {
-        // 上游 detail / error.message 优先，缺失时按状态码给一句人话
+        // 上游 detail / error.message 优先，缺失时按Status code给一句人话
         let detail = parsed.as_ref().and_then(|v| {
             v.get("detail")
                 .and_then(|d| d.as_str())
@@ -1585,9 +1585,8 @@ pub async fn consume_reset_credit(
     })
 }
 
-/// 默认唤醒模型（实测 ChatGPT 账号 codex responses 接口当前接受 gpt-5.5；
-/// gpt-5-codex / gpt-5.3-codex 等已被该端点拒绝）。
-pub const DEFAULT_WAKEUP_MODEL: &str = "gpt-5.5";
+/// Default wakeup model. The ChatGPT-account codex responses endpoint now rejects gpt-5.5 ("not supported when using Codex with a ChatGPT account"); gpt-6-luna is accepted. Reasoning effort is fixed at low in send_wakeup.
+pub const DEFAULT_WAKEUP_MODEL: &str = "gpt-6-luna";
 
 /// 唤醒结果，回传给前端
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1608,6 +1607,39 @@ pub struct WakeupResult {
 /// 发一句最小对话（默认「你好」）。等价于 cockpit 的「唤醒/账户检测」：
 /// 200=活着且回话，429=配额耗尽，403=需验证，401=token 失效。
 /// 走 quota 同一条出口（Pro 号同 IP 约束见 [[pro_account_multi_region_token_invalidated]]）。
+#[cfg(test)]
+mod wakeup_validation_tests {
+    use super::*;
+    #[test]
+    fn http_success_requires_stream_completion() {
+        assert!(validate_wakeup_stream("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n").is_ok());
+        assert!(validate_wakeup_stream("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"quota exhausted\"}}}\n").unwrap_err().contains("quota exhausted"));
+        assert!(validate_wakeup_stream("data: {\"type\":\"response.created\"}\n").is_err());
+        assert!(validate_wakeup_stream("").is_err());
+    }
+}
+
+fn validate_wakeup_stream(raw: &str) -> Result<(), String> {
+    let mut completed = false;
+    for line in raw.lines().filter_map(|line| line.strip_prefix("data:")) {
+        let Ok(event) = serde_json::from_str::<Value>(line.trim()) else { continue; };
+        match event["type"].as_str() {
+            Some("response.failed" | "response.incomplete" | "error") => {
+                return Err(event.pointer("/response/error/message").or_else(|| event.pointer("/error/message"))
+                    .and_then(Value::as_str).unwrap_or("Priming response failed or was incomplete").to_string());
+            }
+            Some("response.completed") => {
+                if event.pointer("/response/status").and_then(Value::as_str).is_some_and(|s| s != "completed") {
+                    return Err("Priming stream ended without a completed response".into());
+                }
+                completed = true;
+            }
+            _ => {}
+        }
+    }
+    if completed { Ok(()) } else { Err("Priming stream had no completion event; outcome is uncertain. Checking quota before retrying.".into()) }
+}
+
 pub async fn send_wakeup(
     access_token: &str,
     account_id: Option<&str>,
@@ -1667,9 +1699,10 @@ pub async fn send_wakeup(
         .await
         .map_err(|e| format!("Network request failed: {}", e))?;
     let status = resp.status();
-    let raw = resp.text().await.unwrap_or_default();
+    let raw = resp.text().await.map_err(|e| format!("Could not read priming response: {e}"))?;
 
     if status.is_success() {
+        validate_wakeup_stream(&raw)?;
         Ok(WakeupResult {
             ok: true,
             status_code: status.as_u16(),

@@ -69,7 +69,7 @@ pub fn list_codex_sessions(
             }
             Ok(None) => continue,
             Err(e) => {
-                eprintln!("[CodexSessions] 解析 {} 失败: {}", path.display(), e);
+                eprintln!("[CodexSessions] Could not parse {}: {}", path.display(), e);
                 continue;
             }
         }

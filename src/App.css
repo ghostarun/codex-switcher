@@ -716,3 +716,6 @@ body {
   color: var(--text-secondary);
   border-bottom: 1px solid var(--border-color);
 }
+
+.claude-t3-tag { display:inline-block; margin-left:6px; padding:2px 5px; border:1px solid #527b71; border-radius:4px; color:#9ee3cc; font-size:10px; font-weight:600; vertical-align:middle; }
+.claude-t3-tag.active { background:#20483d; color:#b6ffe4; }

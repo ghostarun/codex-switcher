@@ -3,8 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { Palette, Server, Monitor, Wrench, Save, Github, Radio, Smartphone, Search, X } from 'lucide-react';
 import { Account, effectiveKind } from '../hooks/useAccounts';
 import './Settings.css';
+import { WidgetSettings, DEFAULT_WIDGET, type WidgetOptions } from './WidgetSettings';
 
 interface AppSettings {
+    widget: WidgetOptions;
+    claude_priming_enabled: boolean;
     auto_reload_ide: boolean;
     primary_ide: string;
     use_pkill_restart: boolean;
@@ -67,6 +70,8 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
         inactive_refresh_days: 7,
         theme_palette: 'obsidian',
         quota_widget_identity: 'number',
+        widget: DEFAULT_WIDGET,
+        claude_priming_enabled: true,
         allow_auto_switch_to_free: false,
         proxy_enabled: false,
         proxy_port: 18080,
@@ -126,7 +131,7 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
     const loadSettings = async () => {
         try {
             const data = await invoke<AppSettings>('get_settings');
-            setSettings(data);
+            setSettings({ ...data, widget: { ...DEFAULT_WIDGET, ...data.widget } });
         } catch (e) {
             console.error('Failed to load settings:', e);
         }
@@ -315,6 +320,11 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
                         <option value="agate">Agate Green</option>
                     </select>
                 </div>
+
+            </div>
+
+            <section className="settings-section"><h3>Claude priming</h3><div className="setting-item"><div className="setting-info"><span className="setting-label">Automatically start Claude’s 5-hour window</span><span className="setting-desc">One minimal Haiku request when the subscription window is idle and weekly quota remains. Checks both local Claude profiles every minute, independently of Codex two-PC pairing.</span></div><label className="toggle"><input type="checkbox" checked={settings.claude_priming_enabled ?? true} onChange={e=>updateField('claude_priming_enabled',e.target.checked)}/><span className="toggle-slider"/><span className="toggle-text">{settings.claude_priming_enabled ? 'On':'Off'}</span></label></div></section>
+            <WidgetSettings accounts={anchorCandidates} value={settings.widget} onChange={widget => updateField('widget', widget)}>
                 <div className="setting-item">
                     <div className="setting-info">
                         <span className="setting-label">Quota widget account label</span>
@@ -329,7 +339,7 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
                         <option value="emoji">Emoji</option>
                     </select>
                 </div>
-            </div>
+            </WidgetSettings>
 
             <div className="settings-section">
                 <h3><Server size={16} /> Background service</h3>

@@ -4,7 +4,7 @@
 //! - `session_affinity` 是基于"看到上游 cached_tokens>0"的软记忆，TTL 1h，自动失效。
 //! - `session_routes` 是用户主动定义的"硬路由"，无 TTL；强制覆盖软记忆；即使账号被标
 //!   banned/logged_out 也照样把流量送过去（让上游返回 401/403，用户能据此判断该号
-//!   需要重新登录），不会触发自动切号。
+//!   需要重新登录），不会触发Automatic account switch。
 //!
 //! 持久化：`~/.codex-switcher/session_routes.json`，结构见下。
 
@@ -77,7 +77,7 @@ impl SessionRoutesStore {
                 }
                 Err(e) => {
                     eprintln!(
-                        "[SessionRoutes] 解析 {} 失败 ({}), 使用空 store",
+                        "[SessionRoutes] Could not parse {} ({}); using an empty store",
                         path.display(),
                         e
                     );
@@ -86,7 +86,7 @@ impl SessionRoutesStore {
             },
             Err(e) => {
                 eprintln!(
-                    "[SessionRoutes] 读取 {} 失败 ({}), 使用空 store",
+                    "[SessionRoutes] Could not read {} ({}); using an empty store",
                     path.display(),
                     e
                 );

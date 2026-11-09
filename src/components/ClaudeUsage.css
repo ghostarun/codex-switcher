@@ -1,0 +1,39 @@
+.claude-usage { --cu-accent: #d99377; color: #ede8e1; background: #25221f; border: 1px solid #514039; border-radius: 16px; padding: 22px; margin-top: 20px; font: 13px/1.45 system-ui,sans-serif; }
+.cu-header,.cu-brand,.cu-actions,.cu-meter-heading,.cu-meter-detail,.cu-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.cu-brand { justify-content:flex-start; }
+.cu-star { font-size:34px; line-height:1; color:var(--cu-accent); }
+.cu-brand h3 { margin:0; color:#f4eee7; font: 600 24px/1.1 Georgia,serif; letter-spacing:-.5px; }
+.cu-subtitle,.cu-account,.cu-footer,.cu-meter-detail { color:#b8aaa0; font-size:12px; }
+.cu-subtitle { display:block; margin-top:3px; }
+.cu-account { margin:14px 0 0; overflow-wrap:anywhere; }
+.cu-plan { background:#43312a; border:1px solid #72503e; color:#f0c5ae; padding:4px 10px; border-radius:20px; white-space:nowrap; font-weight:600; font-size:12px; }
+.cu-refresh { background:transparent; border:1px solid #645249; border-radius:8px; color:#e7c3b0; padding:6px 10px; cursor:pointer; }
+.cu-refresh:disabled { opacity:.55; cursor:wait; }
+.cu-meters { display:grid; grid-template-columns:repeat(auto-fit,minmax(235px,1fr)); gap:12px; margin-top:18px; }
+.cu-meter { background:#302a26; border:1px solid #493c34; border-radius:10px; padding:14px; min-width:0; }
+.cu-meter-heading { font-weight:550; color:#e3d7cc; }
+.cu-meter-heading strong { color:#f1c9b3; font-size:20px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cu-meter-heading small { font-size:11px; font-weight:400; color:#bda99b; }
+.cu-track { height:7px; margin:10px 0 7px; background:#4b3c33; border-radius:6px; overflow:hidden; }
+.cu-track i { display:block; height:100%; border-radius:inherit; background:var(--cu-accent); transition:width .3s; }
+.cu-meter-detail { flex-wrap:wrap; gap:3px; font-size:11px; }
+.cu-allowance { margin:7px 0 0; font-size:11px; color:#deb59f; }
+.cu-meter.exhausted { border-color:#995e51; }
+.exhausted .cu-track i { background:#ed917e; }
+.cu-footer { margin-top:16px; font-size:11px; flex-wrap:wrap; }
+.cu-notice { color:#e6ba9d; background:#3b2d26; padding:10px; border-radius:8px; font-size:12px; overflow-wrap:anywhere; }
+@media (max-width:520px) { .cu-header { align-items:flex-start; } .cu-actions { flex-direction:column; align-items:flex-end; } }
+
+.cu-actions { flex-wrap:wrap; justify-content:flex-end; }
+.cu-login { background:#43312a; border-color:#956a53; font-weight:600; }
+
+.cu-setup { margin-top:14px; color:#b8aaa0; font-size:12px; }
+.cu-setup summary { cursor:pointer; color:#e7c3b0; }
+.cu-setup p { margin:10px 0; }
+.cu-config { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.cu-config code { overflow-wrap:anywhere; flex:1; min-width:180px; color:#ede8e1; user-select:all; }
+.cu-config button { white-space:nowrap; }
+
+.cu-handoff { display:flex; align-items:flex-start; gap:10px; margin-top:20px; color:#ede8e1; font-size:13px; }
+.cu-handoff input { margin-top:3px; accent-color:#d99377; }
+.cu-handoff small { display:block; color:#b8aaa0; margin-top:5px; line-height:1.5; }

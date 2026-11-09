@@ -79,7 +79,8 @@ def main():
     launcher=(ROOT/'scripts/codex-switcher-launcher.sh').read_text()
     launcher=launcher.replace('pgrep -f "/Applications/Codex-Switcher.AppDir/usr/bin/codex-switcher$"','pgrep -u "$(id -u)" -x codex-switcher')
     write(home/'.local/bin/codex-switcher',launcher.encode(),0o755)
-    write(home/'.local/bin/codex_switcher',(ROOT/'scripts/codex_switcher').read_bytes(),0o755)
+    # The installed CLI may be newer than the repo copy (local repair command); never downgrade it.
+    if not (home/'.local/bin/codexswitcher').exists(): write(home/'.local/bin/codexswitcher',(ROOT/'scripts/codexswitcher').read_bytes(),0o755)
     write(secret_file,(secret+'\n').encode())
     shutil.copy2(accounts,accounts.with_name('accounts.json.bak-two-pc-'+stamp))
     write(accounts,(json.dumps(data,indent=2)+'\n').encode())

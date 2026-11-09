@@ -119,14 +119,14 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            eprintln!("[OAuth] 回调监听超时，未收到有效授权码");
+            eprintln!("[OAuth] Callback listener timed out without a valid authorization code");
             return;
         }
 
         let accepted = match tokio::time::timeout(remaining, listener.accept()).await {
             Ok(result) => result,
             Err(_) => {
-                eprintln!("[OAuth] 回调监听超时，未收到有效授权码");
+                eprintln!("[OAuth] Callback listener timed out without a valid authorization code");
                 return;
             }
         };
@@ -134,7 +134,7 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
         let (mut socket, _) = match accepted {
             Ok(sock) => sock,
             Err(e) => {
-                eprintln!("[OAuth] 监听回调连接失败: {}", e);
+                eprintln!("[OAuth] Callback connection failed: {}", e);
                 continue;
             }
         };
@@ -143,7 +143,7 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
         let n = match socket.read(&mut buffer).await {
             Ok(n) => n,
             Err(e) => {
-                eprintln!("[OAuth] 读取回调请求失败: {}", e);
+                eprintln!("[OAuth] Could not read callback request: {}", e);
                 continue;
             }
         };
@@ -155,12 +155,12 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
         if let Some(code) = extract_oauth_code_from_request(&request, &expected_state) {
             // 发送成功 HTML 并通知前端
             let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
-                <html><body><h1>授权成功</h1><p>已成功连接 OpenAI，你可以关闭此窗口并回到应用。</p>\
+                <html><body><h1>Authorization successful</h1><p>Connected to OpenAI. You can close this window and return to Codex Switcher.</p>\
                 <script>setTimeout(() => window.close(), 3000)</script></body></html>";
             let _ = socket.write_all(response.as_bytes()).await;
 
             if let Err(e) = app_handle.emit("oauth-callback-received", code) {
-                eprintln!("发送 oauth-callback-received 事件失败: {}", e);
+                eprintln!("Could not emit oauth-callback-received: {}", e);
             }
             return;
         }

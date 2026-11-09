@@ -1,3 +1,4 @@
+import type { WidgetOptions } from '../components/WidgetSettings';
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -47,6 +48,7 @@ export interface AppSettings {
     inactive_refresh_days: number;
     theme_palette: string;
     quota_widget_identity?: 'number' | 'emoji';
+    widget?: WidgetOptions;
     remote_mode?: string;
     relay_auto_switch_out?: boolean;
     relay_auto_switch_in?: boolean;
@@ -311,10 +313,10 @@ export function useAccounts() {
     }, []);
 
     // Finalize OAuth login
-    const finalizeOAuthLogin = useCallback(async (code: string) => {
+    const finalizeOAuthLogin = useCallback(async (code: string, targetId?: string) => {
         try {
             setError(null);
-            const account = await invoke<Account>('finalize_oauth_login', { code });
+            const account = await invoke<Account>('finalize_oauth_login', { code, targetId });
             await loadData();
             return account;
         } catch (err) {

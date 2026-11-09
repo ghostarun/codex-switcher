@@ -90,7 +90,7 @@ impl UsmailMyId {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("[Mailbox] 请求失败，重试: {e}");
+                    eprintln!("[Mailbox] Request failed; retrying: {e}");
                     tokio::time::sleep(self.poll_every).await;
                     continue;
                 }
@@ -98,7 +98,7 @@ impl UsmailMyId {
             let body: serde_json::Value = match resp.json().await {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("[Mailbox] JSON 解析失败: {e}");
+                    eprintln!("[Mailbox] Could not parse JSON: {e}");
                     tokio::time::sleep(self.poll_every).await;
                     continue;
                 }
@@ -155,7 +155,7 @@ impl UsmailMyId {
                         if let Some(ms) = mail_ms {
                             if ms < since {
                                 eprintln!(
-                                    "[Mailbox] 跳过旧邮件 subject={} ms={} since={}",
+                                    "[Mailbox] Skipping old email subject={} ms={} since={}",
                                     subject, ms, since
                                 );
                                 continue;
@@ -179,7 +179,7 @@ impl UsmailMyId {
                             .and_then(|v| v.as_str())
                             .unwrap_or("?");
                         eprintln!(
-                            "[Mailbox] 选中: time={} from={} subject={} code={}",
+                            "[Mailbox] Selected: time={} from={} subject={} code={}",
                             mail_time, from, subject, code
                         );
                         return Ok(OtpHit {
@@ -253,7 +253,7 @@ impl SorryiosNet {
                     })
                     .unwrap_or_else(|| "<none>".into());
                 return Err(format!(
-                    "OTP 等待超时（sorryios.net）。polls={polls} since={since_str} last_status={last_status:?} last_msg={last_msg:?} last_seen_code_time={last_seen_code_time:?} last_seen_code={last_seen_code:?} email={email_norm}"
+                    "OTP timed out (sorryios.net). polls={polls} since={since_str} last_status={last_status:?} last_msg={last_msg:?} last_seen_code_time={last_seen_code_time:?} last_seen_code={last_seen_code:?} email={email_norm}"
                 ));
             }
             polls += 1;
@@ -278,7 +278,7 @@ impl SorryiosNet {
                 Ok(r) => r,
                 Err(e) => {
                     last_msg = Some(format!("network: {e}"));
-                    eprintln!("[Mailbox/sorryios] poll#{polls} 请求失败: {e}");
+                    eprintln!("[Mailbox/sorryios] poll#{polls} request failed: {e}");
                     tokio::time::sleep(self.poll_every).await;
                     continue;
                 }
@@ -342,19 +342,19 @@ impl SorryiosNet {
                 if let Some(ms) = ms {
                     if ms < since {
                         eprintln!(
-                            "[Mailbox/sorryios] 跳过老码 time={time_str} ms={ms} since={since}"
+                            "[Mailbox/sorryios] Skipping old code time={time_str} ms={ms} since={since}"
                         );
                         tokio::time::sleep(self.poll_every).await;
                         continue;
                     }
                 } else {
                     // 解析不出来时间，按"算它新"处理（避免把好码错过）
-                    eprintln!("[Mailbox/sorryios] 警告：time 字段无法解析: {time_str:?}");
+                    eprintln!("[Mailbox/sorryios] Warning: could not parse time field: {time_str:?}");
                 }
             }
             if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
                 eprintln!(
-                    "[Mailbox/sorryios] 选中: time={time_str} email={email_norm} code={code}"
+                    "[Mailbox/sorryios] Selected: time={time_str} email={email_norm} code={code}"
                 );
                 return Ok(OtpHit {
                     code,
@@ -455,7 +455,7 @@ impl NissanSerena {
         loop {
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "OTP 等待超时（nissanserena.my.id）。polls={polls} baseline={:?} email={}",
+                    "OTP timed out (nissanserena.my.id). polls={polls} baseline={:?} email={}",
                     baseline_code, email
                 ));
             }
@@ -471,7 +471,7 @@ impl NissanSerena {
                     };
                     if is_new {
                         eprintln!(
-                            "[Mailbox/nissanserena] 选中: time={time} email={email} code={code}"
+                            "[Mailbox/nissanserena] Selected: time={time} email={email} code={code}"
                         );
                         return Ok(OtpHit {
                             code,
@@ -486,10 +486,10 @@ impl NissanSerena {
                     }
                 }
                 Ok(None) => {
-                    eprintln!("[Mailbox/nissanserena] poll#{polls} 页面没找到 OTP");
+                    eprintln!("[Mailbox/nissanserena] poll#{polls} page has no OTP");
                 }
                 Err(e) => {
-                    eprintln!("[Mailbox/nissanserena] poll#{polls} 错误: {e}");
+                    eprintln!("[Mailbox/nissanserena] poll#{polls} error: {e}");
                 }
             }
         }

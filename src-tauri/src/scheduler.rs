@@ -104,7 +104,7 @@ pub fn start(
     // 使用 Tauri 的 async runtime 而不是直接 tokio::spawn
     // 因为在 setup() 中调用时 Tokio runtime 可能尚未完全初始化
     tauri::async_runtime::spawn(async move {
-        println!("✅ 后台调度器已启动");
+        println!("✅ Background scheduler started");
 
         loop {
             let (enabled, interval_minutes, inactive_refresh_days, remote_mode) = {
@@ -126,14 +126,14 @@ pub fn start(
             // Server 唯一 owner）。本机不抢 rt，避免两侧 rotate 冲突让 OpenAI 把 rt 标 reused。
             if matches!(remote_mode.as_str(), "client" | "solo") {
                 println!(
-                    "[Scheduler] {} 模式：跳过本机保活，rt 由 Server 唯一刷新",
+                    "[Scheduler] {} mode: skipping local keepalive; server exclusively refreshes tokens",
                     remote_mode
                 );
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 continue;
             }
 
-            println!("[Scheduler] 开始后台同步检查...");
+            println!("[Scheduler] Starting background sync check...");
 
             let interval_minutes = if interval_minutes == 0 {
                 30
@@ -154,23 +154,23 @@ pub fn start(
                         if AccountStore::auth_identity_matches(&local_auth, &official_auth) {
                             if local_auth != official_auth {
                                 println!(
-                                    "[Scheduler] 当前账号 {} 检测到官方 auth.json 变动，按权威源同步。",
+                                    "[Scheduler] Current account {}: detected auth.json changes; syncing from authoritative source.",
                                     current_id
                                 );
                                 if store.sync_account_from_auth_json(&current_id, official_auth) {
                                     let _ = store.save();
                                     store_changed = true;
-                                    println!("[Scheduler] ✅ 当前账号反向同步成功");
+                                    println!("[Scheduler] ✅ Current account reverse sync succeeded");
                                 }
                             } else {
                                 println!(
-                                    "[Scheduler] 当前账号 {} 与官方 auth.json 一致。",
+                                    "[Scheduler] Current account {} matches auth.json.",
                                     current_id
                                 );
                             }
                         } else {
                             println!(
-                                "[Scheduler] 当前账号 {} 与官方 auth.json 身份不匹配，跳过同步。",
+                                "[Scheduler] Current account {} identity differs from auth.json; skipping sync.",
                                 current_id
                             );
                         }
@@ -213,7 +213,7 @@ pub fn start(
 
             // 3) 对非活跃账号执行独占保活刷新
             for target in targets {
-                println!("[Scheduler] 非活跃账号 {} 尝试保活刷新", target.name);
+                println!("[Scheduler] Trying keepalive refresh for inactive account {}", target.name);
 
                 match oauth::refresh_access_token_locked_fresh(&store, &target.id).await {
                     Ok(tokens) => {
@@ -237,7 +237,7 @@ pub fn start(
                         store.mark_keepalive_attempt_success(&target.id);
                         let _ = store.save();
                         store_changed = true;
-                        println!("[Scheduler] ✅ 非活跃账号 {} 保活刷新成功", target.name);
+                        println!("[Scheduler] ✅ Keepalive refresh succeeded for inactive account {}", target.name);
 
                         // 记录后台保活系统日志
                         use tauri::Manager;
@@ -274,14 +274,14 @@ pub fn start(
                             }
                         } else if is_reused_error(&reason) {
                             println!(
-                                "[Scheduler] {} 保活遇 rt 轮换冲突(reused)，瞬时跳过，不停用不标记",
+                                "[Scheduler] {} keepalive hit refresh-token reuse conflict; skipping temporarily without disabling or marking",
                                 target.name
                             );
                         }
                         let _ = store.save();
                         has_failure_event = true;
                         println!(
-                            "[Scheduler] ❌ 非活跃账号 {} 保活刷新失败: {}",
+                            "[Scheduler] ❌ Keepalive refresh failed for inactive account {}: {}",
                             target.name, reason
                         );
 
@@ -356,7 +356,7 @@ pub fn start_anchor_refresh(
     app_handle: tauri::AppHandle,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
-        println!("✅ 手机锚保活循环已启动（4 min 间隔，无 anchor 时空转）");
+        println!("✅ Phone anchor keepalive started (every 4 minutes; idle without an anchor)");
         loop {
             tokio::time::sleep(Duration::from_secs(ANCHOR_REFRESH_INTERVAL_SECS)).await;
 
@@ -396,7 +396,7 @@ pub fn start_anchor_refresh(
 
             let Some(_rt) = anchor_rt else {
                 eprintln!(
-                    "[AnchorRefresh] anchor 账号 {} 缺 refresh_token，无法保活（需要重新登录）",
+                    "[AnchorRefresh] Anchor account {} has no refresh_token; keepalive unavailable (sign in again)",
                     anchor_name
                 );
                 continue;
@@ -423,10 +423,10 @@ pub fn start_anchor_refresh(
             if let Some(v) = restamp_value {
                 match AccountStore::write_codex_auth_extended_expiry(&v) {
                     Ok(_) => println!(
-                        "[AnchorRefresh] anchor {} == current，跳过 rotate，仅按 extended_expiry 落盘保护手机",
+                        "[AnchorRefresh] Anchor {} is current; skipping rotation and writing extended_expiry for phone connection",
                         anchor_name
                     ),
-                    Err(e) => eprintln!("[AnchorRefresh] (anchor==current) 落盘失败: {}", e),
+                    Err(e) => eprintln!("[AnchorRefresh] (anchor==current) Could not save to disk: {}", e),
                 }
                 crate::proxy::invalidate_remote_token_cache();
                 continue;
@@ -448,7 +448,7 @@ pub fn start_anchor_refresh(
                         // 校验 anchor 标记还在（用户可能在 tick 期间取消了 anchor）
                         if !account.is_session_anchor {
                             println!(
-                                "[AnchorRefresh] {} 已不是 anchor（用户中途取消），跳过写盘",
+                                "[AnchorRefresh] {} is no longer the anchor (disabled by user); skipping disk write",
                                 anchor_name
                             );
                             continue;
@@ -467,10 +467,10 @@ pub fn start_anchor_refresh(
 
                     // 3b) 写盘（extended_expiry 防 Codex.app 自刷）
                     if let Err(e) = AccountStore::write_codex_auth_extended_expiry(&auth_value) {
-                        eprintln!("[AnchorRefresh] 写 ~/.codex/auth.json 失败: {}", e);
+                        eprintln!("[AnchorRefresh] Could not write ~/.codex/auth.json: {}", e);
                     } else {
                         println!(
-                            "[AnchorRefresh] ✅ anchor {} 保活成功 + 已落盘",
+                            "[AnchorRefresh] ✅ Anchor {} keepalive succeeded and saved to disk",
                             anchor_name
                         );
                     }
@@ -478,7 +478,7 @@ pub fn start_anchor_refresh(
                 }
                 Err(reason) => {
                     eprintln!(
-                        "[AnchorRefresh] ❌ anchor {} 保活失败: {}",
+                        "[AnchorRefresh] ❌ Anchor {} keepalive failed: {}",
                         anchor_name, reason
                     );
                     // reused = rt 被抢先轮换的瞬时冲突（store 已是最新 rt，下轮锁内重读即自愈），
@@ -486,7 +486,7 @@ pub fn start_anchor_refresh(
                     // 只有 logged_out / revoked（rt 真没了，手机 bridge 会跟着断）才标记并提示重登。
                     if is_reused_error(&reason) {
                         println!(
-                            "[AnchorRefresh] anchor {} 遇 rt 轮换冲突(reused)，瞬时跳过，不标记",
+                            "[AnchorRefresh] Anchor {} hit refresh-token reuse conflict; skipping temporarily without marking",
                             anchor_name
                         );
                     } else if is_logged_out_error(&reason) || is_revoked_error(&reason) {

@@ -28,7 +28,7 @@ async fn main() {
             println!("\n=== OK ===");
             println!("email      = {}", out.email);
             println!(
-                "access_token (前 24): {}…",
+                "access_token (first 24 characters): {}…",
                 &out.token.access_token.chars().take(24).collect::<String>()
             );
             println!(
@@ -40,7 +40,7 @@ async fn main() {
                     .unwrap_or("<none>".into())
             );
             println!(
-                "id_token (前 32) = {}",
+                "id_token (first 32 characters) = {}",
                 out.token
                     .id_token
                     .as_deref()

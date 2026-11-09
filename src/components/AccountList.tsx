@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Zap, RefreshCw, ArrowLeftRight, Trash2, Clock, UploadCloud, Plus, Gauge, UserPlus } from 'lucide-react';
+import { RefreshCw, ArrowLeftRight, Trash2, Clock, UploadCloud } from 'lucide-react';
 import { Account, AppSettings, LunaReserveWindow, RelayUsageCache, SparkWindows, effectiveKind } from '../hooks/useAccounts';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -183,6 +183,7 @@ interface AccountListProps {
     onUpdateAccount: (id: string, name?: string, notes?: string, accountExpiresAt?: string) => Promise<void>;
     onUpdateSettings: (settings: AppSettings) => void | Promise<void>;
     onRefreshComplete?: () => void | Promise<void>;
+    onRelogin?: (account: Account) => void;
     onAddAccount?: () => void;
     onAddRelay?: () => void;
     onRefreshUsage?: () => void;
@@ -194,13 +195,9 @@ export function AccountList({
     currentId,
     settings,
     onSwitch,
-    onAddAccount,
-    onAddRelay,
-    onRefreshUsage,
-    usageLoading,
+    onRelogin,
     onDelete,
     onUpdateAccount,
-    onUpdateSettings,
     onRefreshComplete,
 }: AccountListProps) {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -208,8 +205,6 @@ export function AccountList({
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [switchingIds, setSwitchingIds] = useState<Set<string>>(new Set());
     const [usageMap, setUsageMap] = useState<Record<string, UsageData>>({});
-    const [desktopUsage, setDesktopUsage] = useState<{ account_id: string; timestamp: string } | null>(null);
-    const [desktopProxyConfigured, setDesktopProxyConfigured] = useState(false);
     const [isRefreshingAll, setIsRefreshingAll] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [filter, setFilter] = useState<FilterType>('all');
@@ -225,7 +220,6 @@ export function AccountList({
     // Codex invite modal
     const [inviteModal, setInviteModal] = useState<{ id: string; name: string } | null>(null);
     // Launch Codex Desktop (ChatGPT) — uses ~/.codex / phone-anchor identity
-    const [launchingIds, setLaunchingIds] = useState<Set<string>>(new Set());
     // Manual reset: badge opens modal with credits (expiry), then consume
     const [resetModal, setResetModal] = useState<{ id: string; name: string; credits: number | null } | null>(null);
     const resetQueryVersion = useRef(0);
@@ -253,29 +247,6 @@ export function AccountList({
     } | null>(null);
     const [savingPrime, setSavingPrime] = useState(false);
     const [primeError, setPrimeError] = useState<string | null>(null);
-
-    const autoReload = settings.auto_reload_ide;
-    useEffect(() => {
-        let mounted = true;
-        const check = async () => {
-            try {
-                const history = await invoke<{ account_id: string; timestamp: string; codex_desktop?: boolean }[]>('get_token_history', { days: 1 });
-                if (mounted) setDesktopUsage(history.filter(e => e.codex_desktop && e.account_id).slice(-1)[0] ?? null);
-                const status = await invoke<{ desktop_proxy_configured: boolean }>('get_proxy_status');
-                if (mounted) setDesktopProxyConfigured(status.desktop_proxy_configured);
-            } catch {
-                if (mounted) setDesktopUsage(null);
-            }
-        };
-        void check();
-        const timer = window.setInterval(check, 5000);
-        return () => { mounted = false; window.clearInterval(timer); };
-    }, []);
-    const lastDesktopAccount = accounts.find(a => a.id === desktopUsage?.account_id);
-    const recentDesktopUsage = desktopUsage && Date.now() - Date.parse(desktopUsage.timestamp) < 10 * 60_000;
-    const selectedSince = accounts.find(a => a.id === currentId)?.last_used;
-    const verifiedAfterSwitch = recentDesktopUsage && (!selectedSince || Date.parse(desktopUsage.timestamp) >= Date.parse(selectedSince));
-    const setAutoReload = (val: boolean) => onUpdateSettings({ ...settings, auto_reload_ide: val });
 
     const saveAccountExpiry = async () => {
         if (!expiryEditor || savingExpiry) return;
@@ -357,20 +328,6 @@ export function AccountList({
         });
     };
 
-    const handleLaunchCodex = async (id: string, name: string) => {
-        if (launchingIds.has(id)) return;
-        setLaunchingIds(prev => new Set(prev).add(id));
-        try {
-            const msg = await invoke<string>('open_codex_terminal', { id });
-            setPushToast({ type: 'success', text: msg || `${name} Codex Desktop opened` });
-        } catch (e) {
-            setPushToast({ type: 'error', text: `${name} launch failed: ${String(e)}` });
-        } finally {
-            setLaunchingIds(prev => { const n = new Set(prev); n.delete(id); return n; });
-            setTimeout(() => setPushToast(null), 4000);
-        }
-    };
-
     // Click 🔄: modal lists reset credits with expiry
     const openResetModal = async (id: string, name: string, credits: number | null) => {
         if (resetting) return;
@@ -436,7 +393,6 @@ export function AccountList({
         }
     };
 
-    const openInvite = (id: string, name: string) => setInviteModal({ id, name });
 
     // Initialize data
     useEffect(() => {
@@ -887,7 +843,7 @@ export function AccountList({
                     <input type="text" placeholder="Search email..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                 </div>
                 <div className="filter-group">
-                    {(['all', 'sub', 'google', 'pro', 'plus', 'team', 'free', 'relay', 'coding_plan', 'third_party'] as const).map(t => {
+                    {(['all', 'sub', 'google', 'pro', 'plus', 'team', 'free', 'relay', 'coding_plan', 'third_party'] as const).filter(t => t === 'all' || filterCounts[t] > 0).map(t => {
                         const isRelayLike = t === 'relay' || t === 'coding_plan' || t === 'third_party';
                         const isSubGroup = t === 'sub';
                         const label = t === 'all' ? 'ALL'
@@ -909,41 +865,6 @@ export function AccountList({
                     })}
                 </div>
                 <div className="toolbar-spacer" />
-                <button
-                    className={`toolbar-icon-btn ${autoReload ? 'active-reload' : ''}`}
-                    onClick={() => setAutoReload(!autoReload)}
-                    title={autoReload ? 'Disable auto reload IDE' : 'Enable auto reload IDE'}
-                >
-                    <Zap size={16} fill={autoReload ? "currentColor" : "none"} />
-                </button>
-                {onAddAccount && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-primary"
-                        onClick={onAddAccount}
-                        title="Sign in (OpenAI / Google / import)"
-                    >
-                        <Plus size={16} />
-                    </button>
-                )}
-                {onAddRelay && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-relay"
-                        onClick={onAddRelay}
-                        title="Add Relay (Coding Plan / general Responses relay)"
-                    >
-                        <Plus size={16} />
-                    </button>
-                )}
-                {onRefreshUsage && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-accent"
-                        onClick={onRefreshUsage}
-                        disabled={usageLoading}
-                        title="Refresh Codex current account quota"
-                    >
-                        <Gauge className={usageLoading ? 'spinning' : ''} size={16} />
-                    </button>
-                )}
                 <button className="btn-refresh" title="Refresh quota for listed accounts" aria-label="Refresh quota for listed accounts" disabled={isRefreshingAll} onClick={() => {
                     // Was Promise.all — N accounts hit OpenAI usage at once,
                     // one throttled account 10s+ slows whole batch tail latency.
@@ -966,13 +887,7 @@ export function AccountList({
                 </button>
             </div>
 
-            <div className="desktop-quota-indicator" role="status">
-                {!desktopProxyConfigured
-                    ? 'Codex Desktop is not configured to use the proxy. Proxy ON alone does not switch Desktop quota; use Proxy → Global proxy, then restart Desktop.'
-                    : verifiedAfterSwitch && lastDesktopAccount
-                    ? `Codex Desktop quota verified: ${lastDesktopAccount.name}${lastDesktopAccount.id === currentId ? '' : ' (differs from selected)'} · ${new Date(desktopUsage!.timestamp).toLocaleTimeString()}`
-                    : 'Codex Desktop quota unverified — send a request through the proxy to confirm the active account.'}
-            </div>
+
             <div className="account-table-scroll">
                 <div className="account-table-header">
                     <div className="col-checkbox">
@@ -1010,6 +925,11 @@ export function AccountList({
                         const isBanned = bannedIds.has(acc.id);
                         const isLoggedOut = acc.is_logged_out;
                         const isRefreshing = refreshingIds.has(acc.id);
+                        const cached = usageMap[acc.id] ?? acc.cached_quota;
+                        const effectiveLeft = (left: number, reset?: number | null) => reset && !usageMap[acc.id] && Date.parse(acc.cached_quota?.updated_at ?? '') < reset * 1000 && reset * 1000 <= Date.now() ? 100 : left;
+                        const switchUnavailable = isInvalid || isBanned || !cached
+                            || effectiveLeft(cached.five_hour_left, cached.five_hour_reset_at) <= 0
+                            || ((cached.plan_type ?? '').toLowerCase() !== 'free' && effectiveLeft(cached.weekly_left, cached.weekly_reset_at) <= 0);
                         const expiry = accountExpiryInfo(acc.account_expires_at);
                         const priming = acc.window_priming;
                         const primeMode = primingWindowKind(acc);
@@ -1097,7 +1017,7 @@ export function AccountList({
                                                 title="Phone anchor: disk ~/.codex/auth.json follows this account; Codex.app phone remote binds here; switching others moves proxy only, disk unchanged"
                                             >📱 Phone anchor</span>
                                         )}
-                                        {isBanned ? <span className="badge banned" title="This account was banned by OpenAI">Banned</span> : isLoggedOut ? <span className="badge logged-out" title="Login invalid — refresh_token expired, revoked, or session ended elsewhere">Re-login</span> : isInvalid && <span className="badge expired" title="This account token expired or invalid">Expired</span>}
+                                        {isBanned ? <span className="badge banned" title="This account was banned by OpenAI">Banned</span> : isLoggedOut ? <button type="button" className="badge logged-out" title="Sign in with OpenAI to renew this account" onClick={() => onRelogin?.(acc)}>Re-login</button> : isInvalid && <span className="badge expired" title="This account token expired or invalid">Expired</span>}
                                         {expiry.badge && <span className={`badge account-expiry ${expiry.tone}`} title={expiry.title}>📅 {expiry.badge}</span>}
                                         {usage?.plan_type && <span className="badge plan">{usage.plan_type.toUpperCase()}</span>}
                                         {kind === 'chatgpt_oauth' && usage?.reset_credits == null && (
@@ -1173,14 +1093,7 @@ export function AccountList({
                                     </div>
                                     {effectiveKind(acc) !== 'relay' && effectiveKind(acc) !== 'antigravity_oauth' && (
                                         <div className="wakeup-row">
-                                            <button
-                                                className="wakeup-btn"
-                                                onClick={() => handleLaunchCodex(acc.id, acc.name)}
-                                                disabled={launchingIds.has(acc.id)}
-                                                title='Open Codex Desktop (ChatGPT app). Uses ~/.codex — with phone anchor, the anchored account stays on disk.'
-                                            >
-                                                {launchingIds.has(acc.id) ? 'Starting…' : '🚀 Launch Desktop'}
-                                            </button>
+
                                             {effectiveKind(acc) === 'chatgpt_oauth' && (
                                                 <button
                                                     className={`wakeup-btn window-prime-btn ${primingEnabled ? 'active' : ''}`}
@@ -1218,7 +1131,7 @@ export function AccountList({
                                         </button>
                                     )}
                                     {!isCurrent && !isModelRelay && effectiveKind(acc) !== 'antigravity_oauth' && (
-                                        <button className="action-btn switch" onClick={() => onSwitch(acc.id)} disabled={switchingIds.has(acc.id)} title="Switch"><ArrowLeftRight size={14} /></button>
+                                        <button className="action-btn switch" onClick={() => onSwitch(acc.id)} disabled={switchingIds.has(acc.id) || switchUnavailable} title={switchUnavailable ? "Account unavailable or depleted; refresh quota first" : "Switch now"}><ArrowLeftRight size={14} /></button>
                                     )}
                                     {isModelRelay && !relayCurrent.allCurrent && <button className="action-btn switch"
                                         onClick={()=>handleSwitchRelayModel(acc.id,acc.name)} disabled={switchingIds.has(acc.id)}
@@ -1232,9 +1145,6 @@ export function AccountList({
                                         >
                                             <ArrowLeftRight size={14} />
                                         </button>
-                                    )}
-                                    {effectiveKind(acc) === 'chatgpt_oauth' && (usage?.plan_type ?? '').toLowerCase() !== 'free' && (
-                                        <button className="action-btn invite" onClick={() => openInvite(acc.id, acc.name)} title="ChatGPT desktop invites & rewards"><UserPlus size={14} /></button>
                                     )}
                                     <button className="action-btn delete" onClick={() => setAccountToDelete({ id: acc.id, name: acc.name })} title="Delete"><Trash2 size={14} /></button>
                                 </div>
