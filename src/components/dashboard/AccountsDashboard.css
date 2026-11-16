@@ -91,6 +91,29 @@
 .dash-act:hover:not(:disabled) { color: var(--d-text); border-color: var(--d-mu); }
 .dash-act:disabled { opacity: .45; cursor: default; }
 .dash-act.primary { color: var(--d-ok); border-color: color-mix(in srgb, var(--d-ok) 45%, transparent); }
+.dash-b.info { color: var(--d-info); border-color: color-mix(in srgb, var(--d-info) 40%, transparent); }
+.dash-b.clickable { cursor: pointer; background: transparent; font-family: inherit; line-height: inherit; }
+.dash-balance { display: flex; align-items: baseline; gap: 8px; }
+.dash-balance b { font-size: 15px; font-variant-numeric: tabular-nums; }
+
+/* Card ⋯ menu */
+.dash-menu-wrap { position: relative; display: inline-flex; }
+.dash-menu { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 30; min-width: 200px; max-width: min(260px, calc(100vw - 32px));
+  display: flex; flex-direction: column; padding: 4px; background: var(--d-panel2); border: 1px solid var(--d-line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.dash-menu button { text-align: left; background: transparent; border: 0; border-radius: 5px; color: var(--d-text); font-size: 12px; padding: 7px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dash-menu button:hover, .dash-menu button:focus-visible { background: var(--d-track); outline: none; }
+.dash-menu button.danger { color: var(--d-bad); }
+
+/* Search and type filter above the Codex cards */
+.dash-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dash-search { display: inline-flex; align-items: center; gap: 6px; background: var(--d-panel); border: 1px solid var(--d-line); border-radius: 6px; padding: 3px 8px; color: var(--d-mu); flex: 1 1 180px; max-width: 280px; }
+.dash-search input { background: transparent; border: 0; outline: none; color: var(--d-text); font-size: 12px; width: 100%; min-width: 0; }
+.dash-seg { display: inline-flex; border: 1px solid var(--d-line); border-radius: 6px; overflow: hidden; }
+.dash-seg button { background: var(--d-panel); border: 0; border-left: 1px solid var(--d-line); color: var(--d-mu); font-size: 11px; padding: 4px 9px; cursor: pointer; }
+.dash-seg button:first-child { border-left: 0; }
+.dash-seg button.on { color: var(--d-text); background: var(--d-panel2); }
+.dash-seg button span { opacity: .7; margin-left: 2px; }
 
 /* Tabs */
 .dash-tabs { background: var(--d-panel); border: 1px solid var(--d-line); border-radius: 10px; overflow: hidden; }

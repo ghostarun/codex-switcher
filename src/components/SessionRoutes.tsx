@@ -9,6 +9,7 @@ import {
 } from '../data/session_routes';
 import { AddRouteModal } from './AddRouteModal';
 import { ConfirmModal } from './ConfirmModal';
+import './AccountBadges.css';
 import './SessionRoutes.css';
 
 function accountBadge(account: Account | undefined): { label: string; className: string } | null {

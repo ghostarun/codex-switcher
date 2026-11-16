@@ -1,8 +1,9 @@
 // Accounts page card view: glance strip, one card per Codex and Claude account,
 // and detail tabs. The classic table stays available behind "Table view".
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { RefreshCw, MoreHorizontal, Table2 } from 'lucide-react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { RefreshCw, MoreHorizontal, Search } from 'lucide-react';
 import { effectiveKind, type Account, type AppSettings } from '../../hooks/useAccounts';
 import { claudePlan, type ClaudeUsageData } from '../ClaudeUsage';
 import {
@@ -12,6 +13,13 @@ import {
 } from './dashboardData';
 import { DashboardTabs } from './DashboardTabs';
 import { ResetCreditsModal, type ResetOutcome } from '../ResetCreditsModal';
+import { ConfirmModal } from '../ConfirmModal';
+import type { AntigravityModelQuota } from '../AntigravityQuota';
+import { relayCurrentState } from '../../utils/relayCurrent';
+import {
+  ExpiryEditor, MimoCookieEditor, PrimingEditor, WidgetIdentityEditor,
+  accountExpiryInfo, isMimoRelay, primingWindowKind, relayLink,
+} from '../AccountEditors';
 import './AccountsDashboard.css';
 
 type Props = {
@@ -20,9 +28,27 @@ type Props = {
   settings: AppSettings;
   onSwitch: (id: string) => void | Promise<void>;
   onRefreshComplete: () => void | Promise<void>;
-  onOpenTable: () => void;
   onRelogin: (account: Account) => void;
+  onDelete: (id: string) => void | Promise<void>;
+  onUpdateAccount: (id: string, name?: string, notes?: string, accountExpiresAt?: string) => Promise<void>;
 };
+
+type KindFilter = 'all' | 'sub' | 'relay' | 'google' | 'api';
+const KIND_FILTERS: { key: KindFilter; label: string; match: (k: ReturnType<typeof effectiveKind>) => boolean }[] = [
+  { key: 'all', label: 'All', match: () => true },
+  { key: 'sub', label: 'Sub', match: k => k === 'chatgpt_oauth' },
+  { key: 'relay', label: 'Relay', match: k => k === 'relay' },
+  { key: 'google', label: 'Google', match: k => k === 'antigravity_oauth' },
+  { key: 'api', label: 'API', match: k => k === 'openai_key' },
+];
+
+/** Refresh one Codex-side account's quota with the command its kind uses. */
+function refreshCommand(account: Account, settings: AppSettings): string {
+  const kind = effectiveKind(account);
+  if (kind === 'relay') return 'refresh_relay_usage';
+  if (kind === 'antigravity_oauth') return 'refresh_antigravity_quota';
+  return settings.remote_mode === 'client' ? 'remote_refresh_account_quota' : 'get_quota_by_id';
+}
 
 function useNow(intervalMs = 30_000) {
   const [now, setNow] = useState(Date.now());
@@ -30,7 +56,7 @@ function useNow(intervalMs = 30_000) {
   return now;
 }
 
-export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onRefreshComplete, onOpenTable, onRelogin }: Props) {
+export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onRefreshComplete, onRelogin, onDelete, onUpdateAccount }: Props) {
   const now = useNow();
   const next = useNextPreview();
   const twoPc = useTwoPc();
@@ -48,11 +74,18 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
   };
 
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const codexAccounts = accounts;
+  const kindsPresent = KIND_FILTERS.filter(f => f.key !== 'all' && codexAccounts.some(a => f.match(effectiveKind(a))));
+  const activeFilter = KIND_FILTERS.find(f => f.key === kindFilter) ?? KIND_FILTERS[0];
+  const shown = codexAccounts.filter(a => activeFilter.match(effectiveKind(a)) && a.name.toLowerCase().includes(query.trim().toLowerCase()));
+  // Refresh what is listed, six at a time, so one slow account does not hold up the rest.
   const refreshCodexAll = async () => {
     setRefreshingAll(true);
-    const cmd = settings.remote_mode === 'client' ? 'remote_refresh_account_quota' : 'get_quota_by_id';
-    await Promise.allSettled(codexAccounts.filter(a => effectiveKind(a) === 'chatgpt_oauth').map(a => invoke(cmd, { id: a.id })));
+    const queue = shown.filter(a => effectiveKind(a) !== 'openai_key');
+    const worker = async () => { for (let a = queue.shift(); a; a = queue.shift()) await invoke(refreshCommand(a, settings), { id: a.id }).catch(() => undefined); };
+    await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
     await onRefreshComplete();
     setRefreshingAll(false);
   };
@@ -63,12 +96,20 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
     <div className="dash-prov">
       <h2>Codex</h2><span className="dash-rule" />
       <button className="dash-tool" onClick={() => void refreshCodexAll()} disabled={refreshingAll}><RefreshCw size={12} className={refreshingAll ? 'spinning' : ''} /> Refresh all</button>
-      <button className="dash-tool" onClick={onOpenTable}><Table2 size={12} /> Table view</button>
     </div>
+    {codexAccounts.length > 3 && <div className="dash-filter">
+      <label className="dash-search"><Search size={12} /><input type="search" placeholder="Search accounts" aria-label="Search accounts" value={query} onChange={e => setQuery(e.target.value)} /></label>
+      {kindsPresent.length > 1 && <div className="dash-seg" role="group" aria-label="Account type">
+        {[KIND_FILTERS[0], ...kindsPresent].map(f => <button key={f.key} className={kindFilter === f.key ? 'on' : ''} aria-pressed={kindFilter === f.key} onClick={() => setKindFilter(f.key)}>
+          {f.label} <span>{f.key === 'all' ? codexAccounts.length : codexAccounts.filter(a => f.match(effectiveKind(a))).length}</span></button>)}
+      </div>}
+    </div>}
     {codexAccounts.length === 0
       ? <p className="dash-empty">No Codex accounts yet. Use “+ Add Account”.</p>
-      : <section className="dash-grid">{codexAccounts.map(a => <CodexCard key={a.id} account={a} now={now} current={a.id === currentId}
-          settings={settings} twoPc={twoPc.data} priming={priming.data} onSwitch={onSwitch} onRefreshComplete={onRefreshComplete} onOpenTable={onOpenTable} onRelogin={() => onRelogin(a)} />)}</section>}
+      : shown.length === 0 ? <p className="dash-empty">No account matches this search.</p>
+      : <section className="dash-grid">{shown.map(a => <CodexCard key={a.id} account={a} now={now} current={a.id === currentId}
+          settings={settings} twoPc={twoPc.data} priming={priming.data} onSwitch={onSwitch} onRefreshComplete={onRefreshComplete}
+          onRelogin={() => onRelogin(a)} onDelete={onDelete} onUpdateAccount={onUpdateAccount} />)}</section>}
 
     {claude.slots.length > 0 && <>
       <div className="dash-prov claude">
@@ -182,14 +223,18 @@ function Meter({ label, left, reset, tone, threshold, title }: { label: string; 
 
 // ---------------- Codex card ----------------
 
-function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, onRefreshComplete, onOpenTable, onRelogin }: {
+type CardDialog = 'reset' | 'expiry' | 'widget' | 'priming' | 'cookie' | 'delete';
+
+function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, onRefreshComplete, onRelogin, onDelete, onUpdateAccount }: {
   account: Account; now: number; current: boolean; settings: AppSettings; twoPc: TwoPcStatus | null; priming: PrimingData | null;
-  onSwitch: (id: string) => void | Promise<void>; onRefreshComplete: () => void | Promise<void>; onOpenTable: () => void; onRelogin: () => void;
+  onSwitch: (id: string) => void | Promise<void>; onRefreshComplete: () => void | Promise<void>; onRelogin: () => void;
+  onDelete: (id: string) => void | Promise<void>;
+  onUpdateAccount: (id: string, name?: string, notes?: string, accountExpiresAt?: string) => Promise<void>;
 }) {
   const [refreshing, setRefreshing] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resetOpen, setResetOpen] = useState(false);
+  const [dialog, setDialog] = useState<CardDialog | null>(null);
   const [notice, setNotice] = useState<ResetOutcome | null>(null);
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(null), 10_000); return () => clearTimeout(t); }, [notice]);
   const kind = effectiveKind(account);
@@ -224,10 +269,8 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
   const refresh = async () => {
     setRefreshing(true);
     try {
-      if (kind === 'relay') await invoke('refresh_relay_usage', { id: account.id });
-      else if (kind === 'antigravity_oauth') await invoke('refresh_antigravity_quota', { id: account.id });
-      else if (settings.remote_mode === 'client') await invoke('remote_refresh_account_quota', { id: account.id });
-      else await refreshChatgpt();
+      if (kind === 'chatgpt_oauth' && settings.remote_mode !== 'client') await refreshChatgpt();
+      else await invoke(refreshCommand(account, settings), { id: account.id });
       setError(null);
       await onRefreshComplete();
     } catch (e) { setError(String(e)); await onRefreshComplete(); }
@@ -238,6 +281,33 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
     if (outcome.refresh) await refresh();
   };
   const doSwitch = async () => { setSwitching(true); try { await onSwitch(account.id); } finally { setSwitching(false); } };
+  // One-shot actions from the ⋯ menu; the outcome shows on the card like a reset does.
+  const runAction = async (label: string, action: () => Promise<string>) => {
+    try { setNotice({ ok: true, text: await action(), refresh: false }); await onRefreshComplete(); }
+    catch (e) { setNotice({ ok: false, text: `${label} failed: ${String(e)}`, refresh: false }); }
+  };
+  const relay = kind === 'relay' ? relayCurrentState(account, settings.current_relay_accounts) : null;
+  const googleCurrent = kind === 'antigravity_oauth' && settings.current_antigravity_account_id === account.id;
+  const expiry = accountExpiryInfo(account.account_expires_at);
+  const link = kind === 'relay' ? relayLink(account) : '';
+  const menu: MenuItem[] = [
+    ...(subscription ? [{ label: `Window priming (${primingWindowKind(account) === 'weekly' ? '7d' : '5h'})…`, onSelect: () => setDialog('priming') }] : []),
+    ...(relay && relay.models.length > 0 && !relay.allCurrent ? [{ label: 'Use for its models', title: `Set current for: ${relay.models.join(', ')} (Codex / Google unchanged)`,
+      onSelect: () => void runAction('Model switch', async () => { await invoke('switch_relay_model_account', { id: account.id, model: null }); return `${account.name} is now the current account for its models`; }) }] : []),
+    ...(kind === 'antigravity_oauth' && !googleCurrent ? [{ label: 'Make Google current', title: 'Codex current account unchanged',
+      onSelect: () => void runAction('Google switch', async () => { await invoke('switch_antigravity_account', { id: account.id }); return `Google current account switched to ${account.name}`; }) }] : []),
+    ...(kind === 'relay' && isMimoRelay(account) ? [{ label: 'MiMo quota cookie…', onSelect: () => setDialog('cookie') }] : []),
+    ...(link ? [{ label: 'Open provider console', title: link, onSelect: () => void openUrl(link).catch(e => setNotice({ ok: false, text: `Could not open ${link}: ${e}`, refresh: false })) }] : []),
+    { label: 'Account expiry date…', onSelect: () => setDialog('expiry') },
+    { label: 'Widget number & emoji…', onSelect: () => setDialog('widget') },
+    { label: 'Copy account name', onSelect: () => void navigator.clipboard.writeText(account.name).then(() => setNotice({ ok: true, text: 'Account name copied', refresh: false })) },
+    ...(settings.remote_mode === 'client' && kind !== 'antigravity_oauth' ? [{ label: 'Push to server', onSelect: () => void runAction('Push', async () => {
+      const r = await invoke<{ upserted: string; quota_refreshed?: boolean }>('remote_push_account', { id: account.id });
+      const action = r.upserted === 'created' ? 'new' : r.upserted === 'merged' ? 'merged into the account with the same email' : 'updated';
+      return `${account.name} pushed to server (${action}${r.quota_refreshed ? ', quota refreshed' : ''})`;
+    }) }] : []),
+    { label: 'Delete account…', danger: true, onSelect: () => setDialog('delete') },
+  ];
 
   const prime = codexPrimingStatus(account, priming, now);
   const needsLogin = subscription && !account.is_banned && (account.is_logged_out || account.is_token_invalid);
@@ -252,12 +322,18 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
       {localLive && !current && <span className="dash-b cur">{localLive.connections} live</span>}
       {account.is_banned && <span className="dash-b bad">Banned</span>}
       {plan && <span className="dash-b">{plan}</span>}
-      {subscription && <ResetCreditsChip quota={account.cached_quota} onOpen={() => setResetOpen(true)} />}
+      {subscription && <ResetCreditsChip quota={account.cached_quota} onOpen={() => setDialog('reset')} />}
+      {account.is_session_anchor && <span className="dash-b info" title="Phone anchor: ~/.codex/auth.json follows this account; switching others moves the proxy only">📱 Anchor</span>}
+      {relay?.isCurrent && <span className="dash-b cur" title={`Current for: ${relay.active.join(', ')}`}>{relay.label}</span>}
+      {googleCurrent && <span className="dash-b cur">Google current</span>}
+      {expiry.badge && <button type="button" className={`dash-b ${expiry.tone === 'expired' ? 'bad' : 'warn'} clickable`} title={expiry.title} onClick={() => setDialog('expiry')}>📅 {expiry.badge}</button>}
     </div>
     {w ? <div className="dash-meters">
       <Meter label="5h" left={w.five} reset={countdown(w.fiveReset, now)} tone={toneFor(w.five)} />
       {w.week != null && <Meter label="7d" left={w.week} reset={countdown(w.weekReset, now)} tone={toneFor(w.week)} />}
-    </div> : <div className="dash-placeholder">{subscription ? 'No quota data yet · refresh' : 'Balance and model quota in table view'}</div>}
+    </div> : kind === 'relay' ? <RelayMeters account={account} now={now} onEditCookie={isMimoRelay(account) ? () => setDialog('cookie') : undefined} />
+      : kind === 'antigravity_oauth' ? <GoogleMeters account={account} now={now} />
+      : <div className="dash-placeholder">{subscription ? 'No quota data yet · refresh' : 'API key · billed per use, no quota window'}</div>}
     {error && !needsLogin && <div className="dash-sub bad" title={error}>Refresh failed · {error.replace(/^Error: /, '').slice(0, 90)}</div>}
     {notice && <div className={`dash-sub ${notice.ok ? 'ok' : 'bad'}`} role="status" title={notice.text}>{notice.text}</div>}
     <div className="dash-foot">
@@ -268,9 +344,17 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
         title={switchUnavailable ? 'Unavailable: invalid login or no quota left' : 'Switch to this account'}>{switching ? '…' : 'Switch'}</button>}
       {needsLogin && <button className="dash-act primary" onClick={onRelogin} title="Sign in with OpenAI to renew this account's saved login">Re-login</button>}
       <button className="dash-act" onClick={() => void refresh()} disabled={refreshing} title="Refresh quota" aria-label="Refresh quota"><RefreshCw size={12} className={refreshing ? 'spinning' : ''} /></button>
-      <button className="dash-act" onClick={onOpenTable} title="More actions (priming, expiry, delete…) in table view" aria-label="More actions"><MoreHorizontal size={12} /></button>
+      <CardMenu items={menu} />
     </div>
-    {resetOpen && <ResetCreditsModal id={account.id} name={account.name} onClose={() => setResetOpen(false)} onResult={onResetResult} />}
+    {dialog === 'reset' && <ResetCreditsModal id={account.id} name={account.name} onClose={() => setDialog(null)} onResult={onResetResult} />}
+    {dialog === 'expiry' && <ExpiryEditor account={account} settings={settings} onUpdateAccount={onUpdateAccount} onClose={() => setDialog(null)} onSaved={onRefreshComplete} />}
+    {dialog === 'widget' && <WidgetIdentityEditor account={account} onClose={() => setDialog(null)} onSaved={onRefreshComplete} />}
+    {dialog === 'priming' && <PrimingEditor account={account} settings={settings} onClose={() => setDialog(null)} onSaved={onRefreshComplete} />}
+    {dialog === 'cookie' && <MimoCookieEditor account={account} onClose={() => setDialog(null)} onSaved={refresh} />}
+    <ConfirmModal isOpen={dialog === 'delete'} title="Confirm delete account"
+      message={<p>Permanently delete account <strong>{account.name}</strong>?<br /><br />This cannot be undone; local auth for this account will be removed.</p>}
+      confirmText="Delete permanently" onCancel={() => setDialog(null)}
+      onConfirm={() => { setDialog(null); void onDelete(account.id); }} />
   </article>;
 }
 
@@ -287,6 +371,64 @@ function ResetCreditsChip({ quota, onOpen }: { quota: Account['cached_quota']; o
     aria-label={`${credits} manual reset credit${credits === 1 ? '' : 's'}${limited ? ', rate limited' : ''}`}
     title={limited ? 'Rate limited (a quota bucket is at 0). Spend a manual reset now to recover; click for details.'
       : 'Manual reset credits. Click to list them (with expiry) and spend one to reset an exhausted window.'}>{limited ? '⚡' : ''}🔄 {credits}</button>;
+}
+
+type MenuItem = { label: string; title?: string; danger?: boolean; onSelect: () => void };
+
+/** The card's ⋯ menu. Closes on Escape, an outside click or after a choice. */
+function CardMenu({ items }: { items: MenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', key);
+    root.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', key); };
+  }, [open]);
+  return <span className="dash-menu-wrap" ref={root}>
+    <button className="dash-act" onClick={() => setOpen(o => !o)} aria-haspopup="menu" aria-expanded={open} title="More actions" aria-label="More actions"><MoreHorizontal size={12} /></button>
+    {open && <div className="dash-menu" role="menu">
+      {items.map(item => <button key={item.label} role="menuitem" className={item.danger ? 'danger' : ''} title={item.title}
+        onClick={() => { setOpen(false); item.onSelect(); }}>{item.label}</button>)}
+    </div>}
+  </span>;
+}
+
+const pctTone = (left: number): Tone => toneFor(left);
+
+/** Relay quota: reported windows as meters, otherwise the percentage or balance. */
+function RelayMeters({ account, now, onEditCookie }: { account: Account; now: number; onEditCookie?: () => void }) {
+  const cache = account.relay_usage_cache;
+  if (!cache) return <div className="dash-placeholder">{onEditCookie ? <button className="dash-act" onClick={onEditCookie}>Add MiMo cookie to read quota</button> : 'No balance data yet · refresh'}</div>;
+  const onlyGemini = /28100/.test(account.relay_base_url || '');
+  const windows = (cache.windows ?? []).filter(w => !onlyGemini || /gemini models/i.test(w.label));
+  if (windows.length) return <div className="dash-meters">{windows.map(w => {
+    const known = typeof w.remaining_percent === 'number' && Number.isFinite(w.remaining_percent);
+    const label = /gemini models/i.test(w.label) ? `G ${/7d|周/i.test(w.label) ? '7d' : '5h'}` : /claude and gpt/i.test(w.label) ? `C ${/7d|周/i.test(w.label) ? '7d' : '5h'}` : w.label.slice(0, 6);
+    return known ? <Meter key={w.label} label={label} left={w.remaining_percent!} reset={countdown(w.reset_at ? w.reset_at * 1000 : null, now)} tone={pctTone(w.remaining_percent!)} title={w.label} />
+      : <div key={w.label} className="dash-sub">{w.label}: unknown</div>;
+  })}</div>;
+  const unit = cache.unit ?? '';
+  if (unit.includes('%')) return <div className="dash-meters"><Meter label="Quota" left={cache.remaining} reset={countdown(cache.next_reset_at ? cache.next_reset_at * 1000 : null, now)} tone={pctTone(cache.remaining)} /></div>;
+  return <div className="dash-balance"><span className="dash-sub">Balance</span><b className={cache.is_active ? 'ok' : 'bad'}>{cache.remaining.toFixed(2)} {unit}</b></div>;
+}
+
+/** Google (Antigravity) per-model quota, lowest first; the rest are counted in the title. */
+function GoogleMeters({ account, now }: { account: Account; now: number }) {
+  const quotas = (account.auth_json as { model_quotas?: Record<string, AntigravityModelQuota> } | null)?.model_quotas ?? {};
+  const rows = Object.entries(quotas)
+    .map(([model, q]) => ({ model, left: typeof q.remaining_fraction === 'number' && Number.isFinite(q.remaining_fraction) ? q.remaining_fraction * 100 : null, reset: q.reset_time ? Date.parse(q.reset_time) : null }))
+    .filter((r): r is { model: string; left: number; reset: number | null } => r.left != null)
+    .sort((a, b) => a.left - b.left);
+  if (!rows.length) return <div className="dash-placeholder">No model quota yet · refresh</div>;
+  const visible = rows.slice(0, 3);
+  return <div className="dash-meters" title={rows.map(r => `${r.model}: ${Math.round(r.left)}%`).join('\n')}>
+    {visible.map(r => <Meter key={r.model} label={r.model.replace(/^gemini-/, 'g').replace(/^claude-/, 'c').slice(0, 6)} left={r.left} reset={countdown(r.reset, now)} tone={pctTone(r.left)} title={r.model} />)}
+    {rows.length > visible.length && <div className="dash-sub">+{rows.length - visible.length} more models · hover for all</div>}
+  </div>;
 }
 
 /** Expiry (ms) of the stored ChatGPT access token, read from its JWT `exp` claim. */

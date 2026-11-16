@@ -16,23 +16,6 @@ const KIND_BADGE: Record<ReturnType<typeof effectiveKind>, { label: string; clas
     antigravity_oauth: { label: 'Google', className: 'badge kind-antigravity' },
 };
 
-const WIDGET_EMOJIS = [
-    { value: '📱', label: '📱 Phone' },
-    { value: '⭐', label: '⭐ Star' },
-    { value: '⚡', label: '⚡ Bolt' },
-    { value: '🌙', label: '🌙 Moon' },
-    { value: '🔥', label: '🔥 Fire' },
-    { value: '🚀', label: '🚀 Rocket' },
-    { value: '🧠', label: '🧠 Brain' },
-    { value: '💎', label: '💎 Diamond' },
-    { value: '🟢', label: '🟢 Green' },
-    { value: '🔵', label: '🔵 Blue' },
-    { value: '🟣', label: '🟣 Purple' },
-    { value: '🟠', label: '🟠 Orange' },
-    { value: '🌸', label: '🌸 Flower' },
-    { value: '🐼', label: '🐼 Panda' },
-];
-
 /** Relay row badge: `relay_category` is authoritative; falls back to generic "Relay". */
 function relayCategoryBadge(account: Account): { label: string; className: string } {
     switch (account.relay_category) {
@@ -67,62 +50,11 @@ function antigravityQuotaUpdatedAt(account: Account): string | undefined {
         .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 }
 import { useShortCountdown } from '../hooks/useCountdown';
+import './AccountBadges.css';
 import './AccountList.css';
 import { ConfirmModal } from './ConfirmModal';
 import { ResetCreditsModal, humanizeRefreshError } from './ResetCreditsModal';
-
-type AccountExpiryInfo = {
-    text: string;
-    badge: string | null;
-    tone: 'unset' | 'normal' | 'soon' | 'expired';
-    title: string;
-};
-
-/** Manual expiry uses local calendar day; expiry day shows as "expires today". */
-function accountExpiryInfo(value?: string | null): AccountExpiryInfo {
-    if (!value) {
-        return { text: 'Not set', badge: null, tone: 'unset', title: 'Click to set account expiry date' };
-    }
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-    if (!match) {
-        return { text: value, badge: 'Invalid date', tone: 'expired', title: 'Bad date format — click to fix' };
-    }
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    const parsed = new Date(Date.UTC(year, month - 1, day));
-    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
-        return { text: value, badge: 'Invalid date', tone: 'expired', title: 'Bad date value — click to fix' };
-    }
-    const now = new Date();
-    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    const expiryUtc = parsed.getTime();
-    const remainingDays = Math.round((expiryUtc - todayUtc) / 86_400_000);
-
-    if (remainingDays < 0) {
-        return { text: `${value} · expired`, badge: 'Account expired', tone: 'expired', title: `Expired on ${value} — click to edit` };
-    }
-    if (remainingDays === 0) {
-        return { text: `${value} · today`, badge: 'Expires today', tone: 'soon', title: 'Expires today — click to edit' };
-    }
-    if (remainingDays <= 7) {
-        return { text: `${value} · ${remainingDays}d`, badge: `${remainingDays}d left`, tone: 'soon', title: `${remainingDays} day(s) left — click to edit` };
-    }
-    return { text: value, badge: null, tone: 'normal', title: `Expiry ${value} — click to edit` };
-}
-
-function primingWindowKind(account: Account): 'five_hour' | 'weekly' {
-    const seconds = account.cached_quota?.primary_window_seconds;
-    if (typeof seconds === 'number' && seconds > 0) {
-        return seconds >= 24 * 60 * 60 ? 'weekly' : 'five_hour';
-    }
-    const primaryLabel = account.cached_quota?.five_hour_label ?? '';
-    if (/周|weekly|7\s*d/i.test(primaryLabel)) {
-        return 'weekly';
-    }
-    return 'five_hour';
-}
-
+import { ExpiryEditor, MimoCookieEditor, PrimingEditor, WidgetIdentityEditor, accountExpiryInfo, primingWindowKind } from './AccountEditors';
 
 interface UsageData {
     five_hour_left: number;
@@ -183,106 +115,14 @@ export function AccountList({
     const [pushToast, setPushToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     // Relay balance cache (separate from ChatGPT usage)
     const [relayUsageMap, setRelayUsageMap] = useState<Record<string, RelayUsageCache>>({});
-    const [cookieEditor, setCookieEditor] = useState<{ id: string; name: string; value: string } | null>(null);
-    const [savingCookie, setSavingCookie] = useState(false);
     // Codex invite modal
     const [inviteModal, setInviteModal] = useState<{ id: string; name: string } | null>(null);
     // Launch Codex Desktop (ChatGPT) — uses ~/.codex / phone-anchor identity
     // Manual reset: badge opens modal with credits (expiry), then consume
     const [resetModal, setResetModal] = useState<{ id: string; name: string } | null>(null);
-    // Monthly account expiry: manual; separate from OAuth expires_at.
-    const [expiryEditor, setExpiryEditor] = useState<{ id: string; name: string; value: string } | null>(null);
-    const [savingExpiry, setSavingExpiry] = useState(false);
-    const [expiryError, setExpiryError] = useState<string | null>(null);
-    const [widgetIdentityEditor, setWidgetIdentityEditor] = useState<{ id: string; name: string; number: string; emoji: string } | null>(null);
-    const [savingWidgetIdentity, setSavingWidgetIdentity] = useState(false);
-    const [widgetIdentityError, setWidgetIdentityError] = useState<string | null>(null);
-    // Window priming: after reset_at, one minimal Codex request per account.
-    const [primeEditor, setPrimeEditor] = useState<{
-        id: string;
-        name: string;
-        fiveHour: boolean;
-        weekly: boolean;
-        mode: 'five_hour' | 'weekly';
-        lastAttempt?: string | null;
-        lastSuccess?: string | null;
-        lastError?: string | null;
-    } | null>(null);
-    const [savingPrime, setSavingPrime] = useState(false);
-    const [primeError, setPrimeError] = useState<string | null>(null);
-
-    const saveAccountExpiry = async () => {
-        if (!expiryEditor || savingExpiry) return;
-        setSavingExpiry(true);
-        setExpiryError(null);
-        try {
-            await onUpdateAccount(expiryEditor.id, undefined, undefined, expiryEditor.value);
-            if (settings.remote_mode === 'client' || settings.remote_mode === 'solo') {
-                try {
-                    await invoke('remote_push_account', { id: expiryEditor.id });
-                } catch (err) {
-                    throw new Error(`Saved locally but Server sync failed: ${String(err)}`);
-                }
-            }
-            onRefreshComplete?.();
-            setExpiryEditor(null);
-        } catch (err) {
-            setExpiryError(String(err));
-        } finally {
-            setSavingExpiry(false);
-        }
-    };
-
-    const saveWidgetIdentity = async () => {
-        if (!widgetIdentityEditor || savingWidgetIdentity) return;
-        const rawNumber = widgetIdentityEditor.number.trim();
-        const number = rawNumber ? Number(rawNumber) : null;
-        if (number !== null && (!Number.isInteger(number) || number < 1 || number > 9999)) {
-            setWidgetIdentityError('Enter a whole number from 1 to 9999, or leave it blank.');
-            return;
-        }
-        setSavingWidgetIdentity(true);
-        setWidgetIdentityError(null);
-        try {
-            await invoke('set_quota_widget_identity', {
-                id: widgetIdentityEditor.id,
-                number,
-                emoji: widgetIdentityEditor.emoji || null,
-            });
-            await onRefreshComplete?.();
-            setWidgetIdentityEditor(null);
-        } catch (err) {
-            setWidgetIdentityError(String(err));
-        } finally {
-            setSavingWidgetIdentity(false);
-        }
-    };
-
-    const saveWindowPriming = async () => {
-        if (!primeEditor || savingPrime) return;
-        setSavingPrime(true);
-        setPrimeError(null);
-        try {
-            await invoke('set_account_window_priming', {
-                id: primeEditor.id,
-                fiveHourEnabled: primeEditor.fiveHour,
-                weeklyEnabled: primeEditor.weekly,
-            });
-            if (settings.remote_mode === 'client' || settings.remote_mode === 'solo') {
-                try {
-                    await invoke('remote_push_account', { id: primeEditor.id });
-                } catch (err) {
-                    throw new Error(`Saved locally but Server sync failed: ${String(err)}`);
-                }
-            }
-            onRefreshComplete?.();
-            setPrimeEditor(null);
-        } catch (err) {
-            setPrimeError(String(err));
-        } finally {
-            setSavingPrime(false);
-        }
-    };
+    // Per-account editor dialogs (shared with the card view)
+    const [editor, setEditor] = useState<{ kind: 'expiry' | 'widget' | 'priming' | 'cookie'; id: string } | null>(null);
+    const editorAccount = editor ? accounts.find(a => a.id === editor.id) : undefined;
 
     const handleCopy = (id: string, text: string) => {
         navigator.clipboard.writeText(text).then(() => {
@@ -595,28 +435,9 @@ export function AccountList({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [accounts]);
 
-    const handleSaveUsageCookie = async () => {
-        if (!cookieEditor) return;
-        setSavingCookie(true);
-        try {
-            await invoke('update_relay_usage_cookie', {
-                id: cookieEditor.id,
-                usageCookie: cookieEditor.value.trim() || null,
-            });
-            setRelayUsageMap(prev => {
-                const next = { ...prev };
-                delete next[cookieEditor.id];
-                return next;
-            });
-            const id = cookieEditor.id;
-            setCookieEditor(null);
-            await handleRefreshOne(id);
-        } catch (e) {
-            setPushToast({ type: 'error', text: `Save MiMo Cookie failed: ${e}` });
-            setTimeout(() => setPushToast(null), 4000);
-        } finally {
-            setSavingCookie(false);
-        }
+    const afterCookieSaved = async (id: string) => {
+        setRelayUsageMap(prev => { const next = { ...prev }; delete next[id]; return next; });
+        await handleRefreshOne(id);
     };
 
     /// Relay balance display:
@@ -632,11 +453,7 @@ export function AccountList({
         const canEditCookie = isMiMoRelay;
         const openCookieEditor = () => {
             if (!canEditCookie) return;
-            setCookieEditor({
-                id: account.id,
-                name: account.name,
-                value: account.relay_usage_cookie ?? '',
-            });
+            setEditor({ kind: 'cookie', id: account.id });
         };
         const editableProps = canEditCookie
             ? {
@@ -879,13 +696,7 @@ export function AccountList({
                                             title="Set the number and symbol shown in the quota widget"
                                             onClick={e => {
                                                 e.stopPropagation();
-                                                setWidgetIdentityError(null);
-                                                setWidgetIdentityEditor({
-                                                    id: acc.id,
-                                                    name: acc.name,
-                                                    number: acc.widget_number?.toString() ?? '',
-                                                    emoji: acc.widget_emoji ?? '',
-                                                });
+                                                setEditor({ kind: 'widget', id: acc.id });
                                             }}
                                         >{acc.widget_emoji ? `${acc.widget_emoji} ` : ''}{acc.widget_number == null ? (acc.widget_emoji ? '' : 'ID') : `#${acc.widget_number}`}</button>
                                         {copiedId === acc.id && <span className="badge copy-success">Copied</span>}
@@ -971,8 +782,7 @@ export function AccountList({
                                             className={`time-val account-expiry-value ${expiry.tone}`}
                                             title={expiry.title}
                                             onClick={() => {
-                                                setExpiryError(null);
-                                                setExpiryEditor({ id: acc.id, name: acc.name, value: acc.account_expires_at ?? '' });
+                                                setEditor({ kind: 'expiry', id: acc.id });
                                             }}
                                         >{expiry.text}</button>
                                     </div>
@@ -983,17 +793,7 @@ export function AccountList({
                                                 <button
                                                     className={`wakeup-btn window-prime-btn ${primingEnabled ? 'active' : ''}`}
                                                     onClick={() => {
-                                                        setPrimeError(null);
-                                                        setPrimeEditor({
-                                                            id: acc.id,
-                                                            name: acc.name,
-                                                            mode: primeMode,
-                                                            fiveHour: primeMode === 'five_hour' ? (priming?.configured ? (priming?.five_hour_enabled ?? false) : true) : false,
-                                                            weekly: primeMode === 'weekly' ? (priming?.configured ? (priming?.weekly_enabled ?? false) : true) : false,
-                                                            lastAttempt: priming?.last_attempt_at,
-                                                            lastSuccess: priming?.last_success_at,
-                                                            lastError: priming?.last_error,
-                                                        });
+                                                        setEditor({ kind: 'priming', id: acc.id });
                                                     }}
                                                     title={priming?.last_error
                                                         ? `Window priming last error: ${priming.last_error}`
@@ -1063,147 +863,18 @@ export function AccountList({
                 onCancel={() => setAccountToDelete(null)}
             />
 
-            {expiryEditor && (
-                <div className="modal-overlay" onClick={() => !savingExpiry && setExpiryEditor(null)}>
-                    <div className="modal-content account-expiry-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Account expiry date</h2>
-                                <p>{expiryEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setExpiryEditor(null)} disabled={savingExpiry}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body">
-                            <label htmlFor="account-expiry-date">Expiry date</label>
-                            <input
-                                id="account-expiry-date"
-                                type="date"
-                                value={expiryEditor.value}
-                                onChange={e => setExpiryEditor({ ...expiryEditor, value: e.target.value })}
-                                disabled={savingExpiry}
-                            />
-                            <p className="account-expiry-help">ChatGPT / Codex do not expose a reliable subscription expiry API — set it manually here. Does not change login token, quota reset, or auto-switch. Clear the date and save to remove.</p>
-                            {expiryError && <p className="account-expiry-error">{expiryError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <button
-                                className="secondary-btn"
-                                onClick={() => setExpiryEditor({ ...expiryEditor, value: '' })}
-                                disabled={savingExpiry || !expiryEditor.value}
-                            >Clear date</button>
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setExpiryEditor(null)} disabled={savingExpiry}>Cancel</button>
-                                <button className="primary-btn" onClick={saveAccountExpiry} disabled={savingExpiry}>
-                                    {savingExpiry ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'expiry' && (
+                <ExpiryEditor account={editorAccount} settings={settings} onUpdateAccount={onUpdateAccount}
+                    onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
             )}
-
-            {widgetIdentityEditor && (
-                <div className="modal-overlay" onClick={() => !savingWidgetIdentity && setWidgetIdentityEditor(null)}>
-                    <div className="modal-content account-expiry-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Widget account identifier</h2>
-                                <p>{widgetIdentityEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setWidgetIdentityEditor(null)} disabled={savingWidgetIdentity}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body">
-                            <label htmlFor="widget-account-number">Number ID</label>
-                            <input
-                                id="widget-account-number"
-                                type="number"
-                                min={1}
-                                max={9999}
-                                step={1}
-                                placeholder="Optional"
-                                value={widgetIdentityEditor.number}
-                                onChange={e => setWidgetIdentityEditor({ ...widgetIdentityEditor, number: e.target.value })}
-                                disabled={savingWidgetIdentity}
-                            />
-                            <label htmlFor="widget-account-emoji">Symbol / emoji</label>
-                            <select
-                                id="widget-account-emoji"
-                                value={widgetIdentityEditor.emoji}
-                                onChange={e => setWidgetIdentityEditor({ ...widgetIdentityEditor, emoji: e.target.value })}
-                                disabled={savingWidgetIdentity}
-                            >
-                                <option value="">None</option>
-                                {WIDGET_EMOJIS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                            </select>
-                            <p className="account-expiry-help">Choose Number or Emoji in Settings → Appearance. A missing identifier falls back to the shortened account name.</p>
-                            {widgetIdentityError && <p className="account-expiry-error">{widgetIdentityError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <span />
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setWidgetIdentityEditor(null)} disabled={savingWidgetIdentity}>Cancel</button>
-                                <button className="primary-btn" onClick={saveWidgetIdentity} disabled={savingWidgetIdentity}>
-                                    {savingWidgetIdentity ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'widget' && (
+                <WidgetIdentityEditor account={editorAccount} onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
             )}
-
-            {primeEditor && (
-                <div className="modal-overlay" onClick={() => !savingPrime && setPrimeEditor(null)}>
-                    <div className="modal-content account-expiry-modal window-prime-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Window priming</h2>
-                                <p>{primeEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setPrimeEditor(null)} disabled={savingPrime}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body window-prime-options">
-                            {primeEditor.mode === 'five_hour' ? (
-                                <label className="window-prime-option">
-                                    <input
-                                        type="checkbox"
-                                        checked={primeEditor.fiveHour}
-                                        onChange={e => setPrimeEditor({ ...primeEditor, fiveHour: e.target.checked })}
-                                        disabled={savingPrime}
-                                    />
-                                    <span><strong>API · 5-hour window</strong><small>Auto-detect from primary_window duration</small></span>
-                                </label>
-                            ) : (
-                                <label className="window-prime-option">
-                                    <input
-                                        type="checkbox"
-                                        checked={primeEditor.weekly}
-                                        onChange={e => setPrimeEditor({ ...primeEditor, weekly: e.target.checked })}
-                                        disabled={savingPrime}
-                                    />
-                                    <span><strong>API · 7-day window</strong><small>Auto-detect from primary_window duration</small></span>
-                                </label>
-                            )}
-                            <p className="account-expiry-help">By default all subscription accounts are managed using /wham/usage primary_window for 5H vs 7D (not plan name). First ambiguous 100% window gets one tiny request; then fixed reset_at schedule. Disable per account here; client/solo runs on Server only.</p>
-                            {(primeEditor.lastAttempt || primeEditor.lastSuccess || primeEditor.lastError) && (
-                                <div className="window-prime-status">
-                                    {primeEditor.lastAttempt && <span>Last attempt: {new Date(primeEditor.lastAttempt).toLocaleString()}</span>}
-                                    {primeEditor.lastSuccess && <span className="ok">Last success: {new Date(primeEditor.lastSuccess).toLocaleString()}</span>}
-                                    {primeEditor.lastError && <span className="err">Last result: {primeEditor.lastError}</span>}
-                                </div>
-                            )}
-                            {primeError && <p className="account-expiry-error">{primeError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <span></span>
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setPrimeEditor(null)} disabled={savingPrime}>Cancel</button>
-                                <button className="primary-btn" onClick={saveWindowPriming} disabled={savingPrime}>
-                                    {savingPrime ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'priming' && (
+                <PrimingEditor account={editorAccount} settings={settings} onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
+            )}
+            {editor && editorAccount && editor.kind === 'cookie' && (
+                <MimoCookieEditor account={editorAccount} onClose={() => setEditor(null)} onSaved={() => afterCookieSaved(editorAccount.id)} />
             )}
 
             {resetModal && (
@@ -1214,42 +885,6 @@ export function AccountList({
                         setTimeout(() => setPushToast(null), 5000);
                         if (refresh) await handleRefreshOne(resetModal.id);
                     }} />
-            )}
-
-            {cookieEditor && (
-                <div className="modal-overlay" onClick={() => !savingCookie && setCookieEditor(null)}>
-                    <div className="modal-content" onClick={e => e.stopPropagation()}>
-                        <div className="modal-header">
-                            <div className="header-top">
-                                <h2>Edit MiMo quota Cookie</h2>
-                                <button className="close-btn" onClick={() => setCookieEditor(null)} disabled={savingCookie}>
-                                    ×
-                                </button>
-                            </div>
-                        </div>
-                        <div className="modal-body">
-                            <p className="modal-tip" style={{ marginBottom: 12 }}>
-                                Account: {cookieEditor.name}. Sign in at <code>platform.xiaomimimo.com</code>, copy <code>Cookie:</code> header from Network.
-                            </p>
-                            <textarea
-                                value={cookieEditor.value}
-                                onChange={e => setCookieEditor(prev => prev ? { ...prev, value: e.target.value } : prev)}
-                                rows={5}
-                                placeholder="Cookie: api-platform_serviceToken=...; userId=...; api-platform_ph=..."
-                                style={{ fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12, width: '100%' }}
-                                disabled={savingCookie}
-                            />
-                        </div>
-                        <div className="modal-footer">
-                            <button type="button" className="btn btn-ghost" onClick={() => setCookieEditor(null)} disabled={savingCookie}>
-                                Cancel
-                            </button>
-                            <button type="button" className="btn btn-primary" onClick={handleSaveUsageCookie} disabled={savingCookie}>
-                                {savingCookie ? 'Saving…' : 'Save and refresh'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
             )}
 
             {inviteModal && <ReferralInviteModal key={inviteModal.id} {...inviteModal} onClose={() => setInviteModal(null)} />}

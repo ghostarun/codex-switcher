@@ -49,7 +49,7 @@
 .reset-credit-row .rc-expiry {
     font-family: ui-monospace, Menlo, monospace;
     min-width: 92px;
-    color: #e2e8f0;
+    color: var(--text-primary, #e2e8f0);
 }
 
 .reset-credit-row .rc-days {
@@ -70,7 +70,7 @@
 
 .reset-credit-row .rc-source {
     flex: 1;
-    color: #cbd5e1;
+    color: var(--text-secondary, #cbd5e1);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

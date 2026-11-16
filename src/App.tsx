@@ -7,7 +7,6 @@ import { effectiveKind, useAccounts } from './hooks/useAccounts';
 import { useUsage } from './hooks/useUsage';
 import { AddAccountModal } from './components/AddAccountModal';
 import { AddRelayModal } from './components/AddRelayModal';
-import { AccountList } from './components/AccountList';
 import { Settings } from './components/Settings';
 import { Proxy } from './components/Proxy';
 import { Stats } from './components/Stats';
@@ -35,17 +34,13 @@ function App() {
     deleteAccount,
     updateAccount,
     reloadIdeWindows,
-    updateSettings,
     checkSyncConflict,
     getSyncStatus,
     syncActiveWithDisk,
     setSessionAnchor,
   } = useAccounts();
 
-  const {
-    loading: usageLoading,
-    refresh: refreshUsage,
-  } = useUsage();
+  const { refresh: refreshUsage } = useUsage();
 
   const [currentPage, setCurrentPage] = useState<PageType>(() => {
     const saved = localStorage.getItem('currentPage');
@@ -56,8 +51,8 @@ function App() {
   useEffect(() => {
     localStorage.setItem('currentPage', currentPage);
   }, [currentPage]);
-  const [accountsView, setAccountsView] = useState<'cards' | 'table'>(() => localStorage.getItem('accountsView') === 'table' ? 'table' : 'cards');
-  useEffect(() => { localStorage.setItem('accountsView', accountsView); }, [accountsView]);
+  // The old table view (AccountList) is parked: every action it had now lives on the cards.
+  useEffect(() => { try { localStorage.removeItem('accountsView'); } catch { /* storage unavailable */ } }, []);
   const [reloginAccount, setReloginAccount] = useState<{ id: string; name: string } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showRelayModal, setShowRelayModal] = useState(false);
@@ -388,33 +383,16 @@ function App() {
 
       <main className="app-main">
         {currentPage === 'accounts' ? (
-          accountsView === 'cards' ? (
-            <AccountsDashboard
-              accounts={accounts}
-              currentId={currentId}
-              settings={settings}
-              onSwitch={handleSwitch}
-              onRefreshComplete={refresh}
-              onOpenTable={() => setAccountsView('table')}
-              onRelogin={(account) => { setReloginAccount({ id: account.id, name: account.name }); setShowAddModal(true); }}
-            />
-          ) : (
-          <section className="provider-section codex-section"><header className="provider-heading"><div><h2>Codex</h2><p>Subscription accounts · remaining quota</p></div>
-            <button className="btn" onClick={() => setAccountsView('cards')}>▦ Card view</button></header>
-          <AccountList
+          <AccountsDashboard
             accounts={accounts}
             currentId={currentId}
             settings={settings}
             onSwitch={handleSwitch}
+            onRefreshComplete={refresh}
+            onRelogin={(account) => { setReloginAccount({ id: account.id, name: account.name }); setShowAddModal(true); }}
             onDelete={deleteAccount}
             onUpdateAccount={updateAccount}
-            onUpdateSettings={updateSettings}
-            onRefreshComplete={refresh}
-            onRelogin={(account) => { setReloginAccount(account); setShowAddModal(true); }}
-            usageLoading={usageLoading}
           />
-          </section>
-          )
         ) : currentPage === 'proxy' ? (
           <Proxy />
         ) : currentPage === 'routes' ? (
