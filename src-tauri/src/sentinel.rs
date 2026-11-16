@@ -143,7 +143,7 @@ pub async fn fetch_sentinel_token(
         .map_err(|e| format!("Failed to read sentinel/req response: {e}"))?;
     if !status.is_success() {
         return Err(format!(
-            "sentinel/req 返回 {status}: {}",
+            "sentinel/req returned {status}: {}",
             &text[..text.len().min(200)]
         ));
     }
@@ -154,7 +154,7 @@ pub async fn fetch_sentinel_token(
         .map(|s| s.to_string())
         .ok_or_else(|| {
             format!(
-                "sentinel/req 响应缺 token: {}",
+                "sentinel/req response has no token: {}",
                 &text[..text.len().min(200)]
             )
         })

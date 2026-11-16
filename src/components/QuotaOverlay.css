@@ -9,7 +9,8 @@ body.is-quota-overlay,
 .quota-overlay {
     box-sizing: border-box;
     width: 174px;
-    height: 60px;
+    height: auto;
+    min-height: 38px;
     padding: 5px 6px;
     border: 1px solid rgba(148, 163, 184, .32);
     border-radius: 10px;
@@ -46,6 +47,8 @@ body.is-quota-overlay,
 }
 
 .embedded .qo-header { cursor: default; }
+.qo-hide { margin-left: auto; padding: 0 3px; border: 0; background: transparent; color: #94a3b8; font-size: 12px; line-height: 12px; cursor: pointer; }
+.qo-hide:hover { color: #f8fafc; }
 .qo-header > span:nth-child(2) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .qo-dot {
@@ -135,3 +138,20 @@ body.is-quota-overlay,
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
+
+.qo-section { display: flex; align-items: center; gap: 3px; margin-top: 5px; padding-top: 4px; border-top: 1px solid rgba(148, 163, 184, .18); color: #94a3b8; font-size: 8px; font-weight: 650; letter-spacing: .3px; text-transform: uppercase; }
+
+.qo-stale { color:#fbbf24; font-size:7px; text-transform:none; }
+
+.qo-hide.qo-dock-btn { margin-left: auto; }
+.qo-dock-btn + .qo-hide { margin-left: 0; }
+.qo-dock { display: block; width: 100vw; height: 100vh; margin: 0; padding: 0; border: 1px solid rgba(148, 163, 184, 0.35); color: #e2e8f0; font-size: 16px; font-weight: 700; cursor: pointer; }
+.qo-dock-right { border-radius: 10px 0 0 10px; border-right: 0; }
+.qo-dock-left { border-radius: 0 10px 10px 0; border-left: 0; }
+.qo-dock:hover { color: #34d399; }
+
+.qo-broker-tags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; font-size: 7px; line-height: 10px; color: #a7f3d0; }
+.qo-broker-tags span { padding: 0 3px; border-radius: 3px; background: rgba(52, 211, 153, .1); }
+.qo-limited-chip { margin-top: 4px; padding: 2px 4px; border-radius: 4px; background: rgba(251, 191, 36, .1); color: #fcd34d; font-size: 8px; line-height: 11px; }
+.qo-swap-line { margin-top: 4px; color: #a5b4fc; font-size: 8px; line-height: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.qo-broker-off { margin-top: 3px; color: #94a3b8; font-size: 8px; }

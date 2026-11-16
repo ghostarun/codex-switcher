@@ -45,7 +45,7 @@ pub async fn run_login(
     input: LoginInput,
     mailbox: Option<MailboxProvider>,
 ) -> Result<LoginOutput, String> {
-    log_step("0. 初始化 PKCE + Cookie Jar");
+    log_step("0. Initialize PKCE and cookie jar");
     let pkce = oauth::generate_pkce();
     let state = generate_state();
     let redirect_uri = format!("http://{REDIRECT_HOST}:{REDIRECT_PORT}/auth/callback");
@@ -71,7 +71,7 @@ pub async fn run_login(
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-    log_step("1. GET /oauth/authorize 拿初始 cookies + 跟到 /log-in");
+    log_step("1. GET /oauth/authorize for initial cookies, then follow to /log-in");
     let auth_url = build_auth_url(&pkce.code_challenge, &state, &redirect_uri);
     let resp = client
         .get(&auth_url)
@@ -94,8 +94,8 @@ pub async fn run_login(
         .send()
         .await
         .map_err(|e| format!("/oauth/authorize request failed: {e}"))?;
-    println!("  → 最终 URL: {}", resp.url());
-    println!("  → 状态码: {}", resp.status());
+    println!("  → Final URL: {}", resp.url());
+    println!("  → Status code: {}", resp.status());
     let _ = resp.text().await;
 
     let device_id = read_oai_did(&jar).unwrap_or_else(|| {
@@ -111,15 +111,15 @@ pub async fn run_login(
     });
     println!("  → device_id (oai-did): {}", device_id);
 
-    log_step("2. POST sentinel/req 拿 server token");
+    log_step("2. POST sentinel/req for server token");
     let server_token = fetch_sentinel_token(&client, UA, &device_id, FLOW).await?;
     println!(
-        "  → server_token (前 24 字符): {}…",
+        "  → server_token (first 24 characters): {}…",
         &server_token.chars().take(24).collect::<String>()
     );
     let sentinel_header = make_sentinel_header(&server_token, &device_id, FLOW);
 
-    log_step("3. POST /api/accounts/authorize/continue（提交邮箱）");
+    log_step("3. POST /api/accounts/authorize/continue (submit email)");
     let continue_body = json!({
         "username": {"kind": "email", "value": input.email}
     })
@@ -155,7 +155,7 @@ pub async fn run_login(
         }
     }
 
-    log_step("4. POST /api/accounts/passwordless/send-otp 触发邮件");
+    log_step("4. POST /api/accounts/passwordless/send-otp to send email");
     let resp = client
         .post("https://auth.openai.com/api/accounts/passwordless/send-otp")
         .header("origin", "https://auth.openai.com")
@@ -175,17 +175,17 @@ pub async fn run_login(
     }
 
     log_step(&format!(
-        "5. 轮询 usmail.my.id 等 6 位验证码（最多 {}s）",
+        "5. Poll usmail.my.id for a six-digit code (up to {}s)",
         input.otp_timeout_secs
     ));
     let mb = mailbox
         .unwrap_or_else(|| MailboxProvider::Usmail(UsmailMyId::new(client.clone()).since_now()));
     let deadline = Instant::now() + Duration::from_secs(input.otp_timeout_secs);
     let hit = mb.fetch_otp(&input.email, deadline).await?;
-    println!("  → 命中: from={} subject={}", hit.from, hit.subject);
+    println!("  → Matched: from={} subject={}", hit.from, hit.subject);
     println!("  → code: {}", hit.code);
 
-    log_step("6. POST /api/accounts/email-otp/validate 提交验证码");
+    log_step("6. POST /api/accounts/email-otp/validate (submit verification code)");
     let resp = client
         .post("https://auth.openai.com/api/accounts/email-otp/validate")
         .header("origin", "https://auth.openai.com")
@@ -224,7 +224,7 @@ pub async fn run_login(
     // 如果 OTP validate 没给 workspace_id，从 oai-client-auth-session cookie 里挖
     let mut effective_wsid = workspace_id.clone();
     if effective_wsid.is_none() {
-        log_step("6.5 从 oai-client-auth-session cookie 里挖 workspace_id");
+        log_step("6.5 Extract workspace_id from oai-client-auth-session cookie");
         if let Some(ws) = extract_workspace_from_session_cookie(&jar) {
             effective_wsid = Some(ws);
         }
@@ -232,7 +232,7 @@ pub async fn run_login(
     }
     // 兜底：再走一次 session_dump
     if effective_wsid.is_none() {
-        log_step("6.6 GET /api/accounts/client_auth_session_dump 兜底");
+        log_step("6.6 GET /api/accounts/client_auth_session_dump as fallback");
         let resp = client
             .get("https://auth.openai.com/api/accounts/client_auth_session_dump")
             .header("accept", "application/json")
@@ -246,7 +246,7 @@ pub async fn run_login(
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         println!("  → status: {status}");
-        println!("  → body(完整): {}", body);
+        println!("  → body (full): {}", body);
         if let Ok(v) = serde_json::from_str::<Value>(&body) {
             // 尝试多种结构
             for ptr in [
@@ -320,16 +320,16 @@ pub async fn run_login(
     }
 
     let continue_url = continue_url.ok_or_else(|| {
-        "无法获取 continue_url，OTP 校验/workspace 选择都没给出，无法继续".to_string()
+        "Cannot continue: OTP verification and workspace selection returned no continue_url".to_string()
     })?;
-    println!("  → 最终 continue_url: {}", short(&continue_url));
+    println!("  → Final continue_url: {}", short(&continue_url));
 
-    log_step("8. 跟 continue_url 直到 redirect 到 localhost callback");
+    log_step("8. Follow continue_url until redirected to localhost callback");
     let final_url = follow_until_callback(&client, &continue_url, &redirect_uri).await?;
     let code = extract_code_from_url(&final_url)?;
-    println!("  → 拿到 OAuth code: {}…", &code[..code.len().min(16)]);
+    println!("  → Received OAuth code: {}…", &code[..code.len().min(16)]);
 
-    log_step("9. POST /oauth/token 兑换 access/refresh/id_token");
+    log_step("9. POST /oauth/token to exchange access, refresh, and ID tokens");
     let token = oauth::exchange_code(&code, &redirect_uri, &pkce.code_verifier).await?;
     let email = token
         .id_token
@@ -396,7 +396,7 @@ fn extract_workspace_from_session_cookie(jar: &reqwest::cookie::Jar) -> Option<S
         found?
     };
     println!(
-        "  → cookie raw 头 60: {}…",
+        "  → First 60 characters of raw cookie: {}…",
         raw.chars().take(60).collect::<String>()
     );
     for seg in raw.split('.') {
@@ -523,7 +523,7 @@ async fn follow_until_callback(
             }
         }
         return Err(format!(
-            "follow_until_callback 卡住: hop={hop} final_url={} status={status} body={}",
+            "follow_until_callback stalled: hop={hop} final_url={} status={status} body={}",
             short(&final_u),
             short(&body)
         ));

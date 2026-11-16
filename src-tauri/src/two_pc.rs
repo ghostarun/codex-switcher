@@ -18,6 +18,9 @@ use tauri::{Emitter, Manager};
 
 const PORT: u16 = 18082;
 const FRESH: Duration = Duration::from_secs(20);
+/// A peer that has served nothing for this long no longer holds its default account. Without it a PC
+/// that was left running (and marked primary) days ago keeps the account out of reach of the PC in use.
+const PEER_IDLE_SECS: i64 = 30 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AccountIdentity {
@@ -181,13 +184,28 @@ fn must_yield(local: &NodeActivity, peer: &NodeActivity) -> bool {
     }
     local.node_id > peer.node_id
 }
+/// In use right now (a live connection) or very recently (a request within PEER_IDLE_SECS).
+fn peer_active(peer: &NodeActivity, now: i64) -> bool {
+    !peer.live_accounts.is_empty()
+        || peer
+            .last_request_at
+            .is_some_and(|at| now.saturating_sub(at) < PEER_IDLE_SECS)
+}
 fn reserved_by(peer: &NodeActivity, a: &AccountIdentity) -> bool {
     peer.proxy_running
         && (peer
             .live_accounts
             .iter()
             .any(|live| live.account.key == a.key)
-            || peer.selected.as_ref().is_some_and(|p| p.key == a.key))
+            || (peer.selected.as_ref().is_some_and(|p| p.key == a.key)
+                && peer_active(peer, chrono::Utc::now().timestamp())))
+}
+/// This PC must move off the account both PCs have selected: the peer is working and outranks it.
+fn peer_contends(local: &NodeActivity, peer: &NodeActivity, now: i64) -> bool {
+    peer.proxy_running
+        && same_account(local, peer)
+        && peer_active(peer, now)
+        && must_yield(local, peer)
 }
 pub fn reserved(store: &AccountStore, account_id: &str) -> bool {
     if !store.settings.two_pc_enabled || !store.settings.two_pc_prefer_separate {
@@ -586,9 +604,12 @@ pub fn start(store: Arc<Mutex<AccountStore>>, app: tauri::AppHandle) {
             }
             let view = status();
             if view.enabled && view.prefer_separate && view.local.proxy_running {
-                if let Some(peer) = view.peer.as_ref().filter(|p| {
-                    p.proxy_running && same_account(&view.local, p) && must_yield(&view.local, p)
-                }) {
+                let now = chrono::Utc::now().timestamp();
+                if let Some(peer) = view
+                    .peer
+                    .as_ref()
+                    .filter(|p| peer_contends(&view.local, p, now))
+                {
                     let switched = {
                         let mut st = store.lock().unwrap();
                         let next =
@@ -678,9 +699,42 @@ mod tests {
             key: "x".into(),
             name: "different label".into(),
         };
+        p.last_request_at = Some(chrono::Utc::now().timestamp());
         assert!(reserved_by(&p, &a));
         p.proxy_running = false;
         assert!(!reserved_by(&p, &a));
+    }
+    #[test]
+    fn an_idle_peer_does_not_hold_its_selected_account() {
+        let now = chrono::Utc::now().timestamp();
+        let a = AccountIdentity {
+            key: "x".into(),
+            name: "x".into(),
+        };
+        let mut peer = node("think", true, "x");
+        // Never served anything, or last served a week ago: not reserved, and this PC is not made to yield.
+        assert!(!reserved_by(&peer, &a));
+        peer.last_request_at = Some(now - 7 * 24 * 3600);
+        assert!(!reserved_by(&peer, &a));
+        let local = node("legion", false, "x");
+        assert!(must_yield(&local, &peer));
+        assert!(!peer_contends(&local, &peer, now));
+        // Served a request a minute ago: reserved, and the non-primary PC yields.
+        peer.last_request_at = Some(now - 60);
+        assert!(reserved_by(&peer, &a));
+        assert!(peer_contends(&local, &peer, now));
+        // The window closes at PEER_IDLE_SECS.
+        peer.last_request_at = Some(now - PEER_IDLE_SECS);
+        assert!(!peer_contends(&local, &peer, now));
+        // A live connection reserves the account however old the last request is.
+        peer.last_request_at = Some(now - 7 * 24 * 3600);
+        peer.live_accounts.push(LiveAccount {
+            account: a.clone(),
+            connections: 1,
+            since: 1,
+        });
+        assert!(reserved_by(&peer, &a));
+        assert!(peer_contends(&local, &peer, now));
     }
     fn account(id: &str, key: &str) -> Account {
         serde_json::from_value(serde_json::json!({"id":id,"name":id,"auth_json":{"tokens":{"account_id":key,"access_token":"eyJ-test"}},"refresh_token":null,"created_at":"2026-01-01T00:00:00Z","last_used":null,"notes":null})).unwrap()
@@ -692,7 +746,8 @@ mod tests {
             .accounts
             .insert("local-uuid".into(), account("local-uuid", "a"));
         store.accounts.insert("other".into(), account("other", "b"));
-        let peer = node("peer", false, "a");
+        let mut peer = node("peer", false, "a");
+        peer.last_request_at = Some(chrono::Utc::now().timestamp());
         let mut scores = vec![
             ("local-uuid".into(), "a".into(), 100.0),
             ("other".into(), "b".into(), 10.0),
@@ -702,7 +757,6 @@ mod tests {
         scores.retain(|(id, _, _)| id == "local-uuid");
         order_for_peer(&store, &mut scores, &peer);
         assert_eq!(scores[0].0, "local-uuid");
-        let mut peer = peer;
         peer.proxy_running = false;
         scores.push(("other".into(), "b".into(), 10.0));
         order_for_peer(&store, &mut scores, &peer);

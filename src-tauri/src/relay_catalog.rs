@@ -416,7 +416,7 @@ pub fn request_body(raw: &[u8], model: &Model) -> Result<Vec<u8>, String> {
         let dropped = before - input.len();
         if dropped > 0 {
             println!(
-                "[relay_catalog] {}: 丢弃 {} 个 ChatGPT 私有 compaction item",
+                "[relay_catalog] {}: removed {} private ChatGPT compaction items",
                 model.upstream, dropped
             );
         }

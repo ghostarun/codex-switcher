@@ -3,14 +3,10 @@ import { Zap } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
 import { listen } from '@tauri-apps/api/event';
-import { save } from '@tauri-apps/plugin-dialog';
-import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { effectiveKind, useAccounts } from './hooks/useAccounts';
 import { useUsage } from './hooks/useUsage';
 import { AddAccountModal } from './components/AddAccountModal';
 import { AddRelayModal } from './components/AddRelayModal';
-import { Dashboard } from './components/Dashboard';
-import { AccountList } from './components/AccountList';
 import { Settings } from './components/Settings';
 import { Proxy } from './components/Proxy';
 import { Stats } from './components/Stats';
@@ -20,8 +16,8 @@ import CachePanel from './components/CachePanel';
 import { ConfirmModal } from './components/ConfirmModal';
 import { RelayImportConfirm } from './components/RelayImportConfirm';
 import './App.css';
-import { ClaudeUsage } from './components/ClaudeUsage';
-import { TwoPcActivity } from './components/TwoPcActivity';
+import './components/AccountsDashboard.css';
+import { AccountsDashboard } from './components/dashboard/AccountsDashboard';
 
 type PageType = 'dashboard' | 'accounts' | 'proxy' | 'routes' | 'stats' | 'cache' | 'skills' | 'settings';
 
@@ -37,31 +33,27 @@ function App() {
     switchTo,
     deleteAccount,
     updateAccount,
-    exportAccounts,
     reloadIdeWindows,
-    updateSettings,
     checkSyncConflict,
     getSyncStatus,
     syncActiveWithDisk,
     setSessionAnchor,
   } = useAccounts();
 
-  const {
-    usage,
-    loading: usageLoading,
-    error: usageError,
-    refresh: refreshUsage,
-  } = useUsage();
+  const { refresh: refreshUsage } = useUsage();
 
   const [currentPage, setCurrentPage] = useState<PageType>(() => {
     const saved = localStorage.getItem('currentPage');
-    return (saved as PageType) || 'dashboard';
+    return saved === 'dashboard' || saved === 'routes' || !saved ? 'accounts' : saved as PageType;
   });
 
   // Persist current tab
   useEffect(() => {
     localStorage.setItem('currentPage', currentPage);
   }, [currentPage]);
+  // The old table view (AccountList) is parked: every action it had now lives on the cards.
+  useEffect(() => { try { localStorage.removeItem('accountsView'); } catch { /* storage unavailable */ } }, []);
+  const [reloginAccount, setReloginAccount] = useState<{ id: string; name: string } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [schedulerError, setSchedulerError] = useState<string | null>(null);
@@ -81,7 +73,7 @@ function App() {
   const [desktopReloadError, setDesktopReloadError] = useState<string | null>(null);
   const [reloadingDesktop, setReloadingDesktop] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<any>(null);
+  const [, setSyncStatus] = useState<any>(null);
   const [proxyRunning, setProxyRunning] = useState(false);
   const [quotaWidgetVisible, setQuotaWidgetVisible] = useState(true);
 
@@ -106,7 +98,6 @@ function App() {
     checkProxyStatus();
   }, []);
 
-  const currentAccount = accounts.find(a => a.id === currentId) || null;
 
   const classifyRefreshFailure = (reason: string): 'permanent' | 'transient' => {
     const lower = reason.toLowerCase();
@@ -295,27 +286,6 @@ function App() {
     }
   };
 
-  const handleExport = async () => {
-    try {
-      const json = await exportAccounts();
-      const path = await save({
-        filters: [{
-          name: 'JSON',
-          extensions: ['json']
-        }],
-        defaultPath: `codex-accounts-${new Date().toISOString().slice(0, 10)}.json`
-      });
-
-      if (path) {
-        await writeTextFile(path, json);
-        alert('Export successful!');
-      }
-    } catch (err) {
-      alert('Export failed: ' + String(err));
-    }
-  };
-
-
   const palette = settings.theme_palette || 'obsidian';
   const isDarkPalette = palette === 'obsidian' || palette === 'midnight';
 
@@ -352,12 +322,6 @@ function App() {
         {/* Navigation */}
         <nav className="header-nav">
           <button
-            className={`nav-item ${currentPage === 'dashboard' ? 'active' : ''}`}
-            onClick={() => setCurrentPage('dashboard')}
-          >
-            Dashboard
-          </button>
-          <button
             className={`nav-item ${currentPage === 'accounts' ? 'active' : ''}`}
             onClick={() => setCurrentPage('accounts')}
           >
@@ -368,12 +332,6 @@ function App() {
             onClick={() => setCurrentPage('proxy')}
           >
             Proxy
-          </button>
-          <button
-            className={`nav-item ${currentPage === 'routes' ? 'active' : ''}`}
-            onClick={() => setCurrentPage('routes')}
-          >
-            Routes
           </button>
           <button
             className={`nav-item ${currentPage === 'stats' ? 'active' : ''}`}
@@ -405,9 +363,7 @@ function App() {
           <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
             + Add Account
           </button>
-          <button className="btn btn-relay" onClick={() => setShowRelayModal(true)}>
-            + Add Relay
-          </button>
+
         </div>
       </header>
 
@@ -426,71 +382,17 @@ function App() {
       )}
 
       <main className="app-main">
-        <TwoPcActivity />
-        {currentPage === 'dashboard' ? (
-          <>
-          <Dashboard
-            accounts={accounts}
-            currentAccount={currentAccount}
-            usage={usage}
-            usageLoading={usageLoading}
-            usageError={usageError}
-            isCurrentInvalid={currentAccount?.cached_quota?.is_valid_for_cli === false}
-            onSwitch={handleSwitch}
-            onRefreshUsage={refreshUsage}
-            onNavigateToAccounts={() => setCurrentPage('accounts')}
-            onExport={handleExport}
-            proxyRunning={proxyRunning}
-            syncStatus={syncStatus}
-            onSyncWithDisk={async () => {
-              try {
-                await syncActiveWithDisk();
-                checkSyncStatus();
-              } catch (err) {
-                console.error('Sync status failed:', err);
-              }
-            }}
-            onImportDiskAccount={async (name) => {
-              try {
-                await importCurrent(name, 'Import from IDE automatically');
-                checkSyncStatus();
-              } catch (err) {
-                console.error('Import failed:', err);
-              }
-            }}
-            onForceOverwriteDisk={async () => {
-              try {
-                await invoke<string>('force_overwrite_disk_with_current');
-                if (settings.auto_reload_ide) {
-                  await reloadIdeWindows(false);
-                }
-                checkSyncStatus();
-                refreshUsage();
-              } catch (err) {
-                console.error('Failed to overwrite ~/.codex/auth.json', err);
-              }
-            }}
-          />
-          <ClaudeUsage />
-          </>
-        ) : currentPage === 'accounts' ? (
-          <>
-          <AccountList
+        {currentPage === 'accounts' ? (
+          <AccountsDashboard
             accounts={accounts}
             currentId={currentId}
             settings={settings}
             onSwitch={handleSwitch}
+            onRefreshComplete={refresh}
+            onRelogin={(account) => { setReloginAccount({ id: account.id, name: account.name }); setShowAddModal(true); }}
             onDelete={deleteAccount}
             onUpdateAccount={updateAccount}
-            onUpdateSettings={updateSettings}
-            onRefreshComplete={refresh}
-            onAddAccount={() => setShowAddModal(true)}
-            onAddRelay={() => setShowRelayModal(true)}
-            onRefreshUsage={refreshUsage}
-            usageLoading={usageLoading}
           />
-          <ClaudeUsage />
-          </>
         ) : currentPage === 'proxy' ? (
           <Proxy />
         ) : currentPage === 'routes' ? (
@@ -508,7 +410,8 @@ function App() {
 
       <AddAccountModal
         isOpen={showAddModal}
-        onClose={() => setShowAddModal(false)}
+        reloginAccount={reloginAccount}
+        onClose={() => { setShowAddModal(false); setReloginAccount(null); }}
         onAdd={importCurrent}
         onSuccess={refresh}
       />

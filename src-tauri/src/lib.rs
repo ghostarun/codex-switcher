@@ -18,6 +18,7 @@ pub mod otp_login;
 mod provider_quirks;
 mod proxy;
 mod quota_snapshot;
+mod priming_monitor;
 mod referrals;
 mod refresh_lock;
 pub mod relay_catalog;
@@ -26,6 +27,11 @@ mod remote_client;
 mod remote_server;
 mod two_pc;
 mod claude_usage;
+mod claude_auth;
+mod claude_accounts;
+mod claude_t3;
+mod t3_broker;
+mod claude_priming;
 mod scheduler;
 pub mod sentinel;
 mod session_affinity;
@@ -34,6 +40,7 @@ mod session_routes;
 mod skills;
 mod sse_watchdog;
 mod switch_log;
+mod token_heal;
 mod token_tracker;
 mod tray;
 mod usage;
@@ -300,6 +307,61 @@ fn toggle_quota_overlay(app: tauri::AppHandle) -> Result<bool, String> {
 #[tauri::command]
 fn get_two_pc_status() -> two_pc::Status { two_pc::status() }
 
+pub static WIDGET_DOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Slides the widget to the nearest screen edge as a slim handle, or restores
+/// it. Returns the edge it is docked to ("left" / "right"), or "" once restored.
+#[tauri::command]
+fn dock_quota_overlay(window: tauri::WebviewWindow, docked: bool) -> Result<String, String> {
+    static SAVED: std::sync::Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>> = std::sync::Mutex::new(None);
+    if window.label() != "quota-overlay" { return Err("Invalid widget window".into()); }
+    let mut saved = SAVED.lock().map_err(|e| e.to_string())?;
+    if !docked {
+        if let Some((position, size)) = saved.take() {
+            window.set_resizable(true).map_err(|e| e.to_string())?;
+            window.set_size(size).map_err(|e| e.to_string())?;
+            window.set_position(position).map_err(|e| e.to_string())?;
+            window.set_resizable(false).map_err(|e| e.to_string())?;
+        }
+        WIDGET_DOCKED.store(false, std::sync::atomic::Ordering::Relaxed);
+        return Ok(String::new());
+    }
+    let position = window.outer_position().map_err(|e| e.to_string())?;
+    let size = window.outer_size().map_err(|e| e.to_string())?;
+    let monitor = window.current_monitor().map_err(|e| e.to_string())?
+        .or(window.primary_monitor().map_err(|e| e.to_string())?)
+        .ok_or("No monitor found")?;
+    let scale = monitor.scale_factor();
+    let (handle_w, handle_h) = ((20.0 * scale).round() as i32, (88.0 * scale).round() as i32);
+    let (mx, my) = (monitor.position().x, monitor.position().y);
+    let (mw, mh) = (monitor.size().width as i32, monitor.size().height as i32);
+    let right = position.x + size.width as i32 / 2 >= mx + mw / 2;
+    let x = if right { mx + mw - handle_w } else { mx };
+    let y = position.y.clamp(my, (my + mh - handle_h).max(my));
+    if saved.is_none() { *saved = Some((position, size)); }
+    WIDGET_DOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    // A non-resizable GTK window keeps its old size hints, so unlock it while it shrinks.
+    window.set_resizable(true).map_err(|e| e.to_string())?;
+    window.set_min_size(Some(tauri::PhysicalSize::new(1u32, 1u32))).map_err(|e| e.to_string())?;
+    window.set_size(tauri::PhysicalSize::new(handle_w as u32, handle_h as u32)).map_err(|e| e.to_string())?;
+    // The window manager keeps a window on screen, so move it only after it has shrunk.
+    let mover = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = mover.set_position(tauri::PhysicalPosition::new(x, y));
+    });
+    Ok(if right { "right" } else { "left" }.into())
+}
+
+#[tauri::command]
+fn resize_quota_overlay(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != "quota-overlay" || !width.is_finite() || !height.is_finite()
+        || !(130.0..=800.0).contains(&width) || !(35.0..=1400.0).contains(&height) {
+        return Err("Invalid widget dimensions".into());
+    }
+    window.set_size(tauri::LogicalSize::new(width, height)).map_err(|e| e.to_string())
+}
+
 /// 更新全局设置
 #[tauri::command]
 fn update_settings(
@@ -310,6 +372,7 @@ fn update_settings(
     if !matches!(settings.quota_widget_identity.as_str(), "number" | "emoji") {
         return Err("Quota widget identity must be number or emoji".to_string());
     }
+    settings.widget.validate()?;
     two_pc::validate(&settings)?;
     if settings.two_pc_enabled {
         settings.solo_auto_sync_current = false;
@@ -334,6 +397,7 @@ fn update_settings(
         let mut store = state.store.lock().map_err(|e| e.to_string())?;
         // Routing state is changed only by its dedicated switch command.
         // A stale settings form must not overwrite a newer selection.
+        settings.next_account_override = store.settings.next_account_override.clone();
         settings.current_antigravity_account_id =
             store.settings.current_antigravity_account_id.clone();
         settings.current_relay_accounts = store.settings.current_relay_accounts.clone();
@@ -389,13 +453,13 @@ fn update_settings(
                     state.session_routes.clone(),
                 );
                 *proxy_handle = Some(handle);
-                println!("[Proxy] 代理已启动 (端口 {})", settings.proxy_port);
+                println!("[Proxy] Proxy started (port {})", settings.proxy_port);
             }
         }
         (true, false) => {
             if let Some(handle) = proxy_handle.take() {
                 handle.abort();
-                println!("[Proxy] 代理已停止");
+                println!("[Proxy] Proxy stopped");
             }
         }
         (true, true) if proxy_config_changed => {
@@ -416,7 +480,7 @@ fn update_settings(
             );
             *proxy_handle = Some(handle);
             println!(
-                "[Proxy] 代理已重启 (端口 {}, 局域网访问: {})",
+                "[Proxy] Proxy restarted (port {}, LAN access: {})",
                 settings.proxy_port, settings.proxy_allow_lan
             );
         }
@@ -433,7 +497,7 @@ fn update_settings(
         let handle = start_quota_refresh(state.store.clone(), app.clone());
         *qr_handle = Some(handle);
         println!(
-            "[QuotaRefresh] 常驻循环已启动（enabled={} client={}）",
+            "[QuotaRefresh] Persistent loop started (enabled={} client={})",
             settings.quota_refresh_enabled,
             settings.remote_mode == "client"
         );
@@ -452,13 +516,13 @@ fn update_settings(
                 if slot.is_none() {
                     let h = start_solo_heartbeat(state.store.clone(), app.clone());
                     *slot = Some(h);
-                    println!("[Solo] 心跳循环启动（settings）");
+                    println!("[Solo] Heartbeat loop started (settings)");
                 }
             }
             (true, false) => {
                 if let Some(h) = slot.take() {
                     h.abort();
-                    println!("[Solo] 心跳循环停止（settings）");
+                    println!("[Solo] Heartbeat loop stopped (settings)");
                 }
             }
             _ => {}
@@ -613,10 +677,10 @@ async fn delete_account(
         match remote_client::resolve_base_url(&primary, &fallback).await {
             Ok(base) => {
                 if let Err(e) = remote_client::delete_account(&base, &secret, &id).await {
-                    eprintln!("[DeleteAccount] Server 端联动删除失败（本地已删除）: {}", e);
+                    eprintln!("[DeleteAccount] Server deletion failed (already deleted locally): {}", e);
                 }
             }
-            Err(e) => eprintln!("[DeleteAccount] Server 不可达（本地已删除）: {}", e),
+            Err(e) => eprintln!("[DeleteAccount] Server unreachable (already deleted locally): {}", e),
         }
     }
 
@@ -792,9 +856,9 @@ fn set_session_anchor(state: State<AppState>, id: String, enabled: bool) -> Resu
 
     if let Some(auth) = disk_auth {
         AccountStore::write_codex_auth(&auth)?;
-        println!("[Anchor] {} 完成；当前 anchor = {:?}", action, anchor_after);
+        println!("[Anchor] {} completed; current anchor = {:?}", action, anchor_after);
     } else {
-        println!("[Anchor] {} 完成，但无可写盘的候选账号", action);
+        println!("[Anchor] {} completed, but no candidate account can be written to disk", action);
     }
 
     // 切了 anchor 等于换了磁盘上的 chatgpt_account_id，proxy 远端 token 缓存必须失效
@@ -889,7 +953,7 @@ fn bulk_import_accounts(
                 match remote_client::resolve_base_url(&server_url, &server_url_fallback).await {
                     Ok(b) => b,
                     Err(e) => {
-                        eprintln!("[BulkImport] Server 不可达，跳过 push: {}", e);
+                        eprintln!("[BulkImport] Server unreachable; skipping push: {}", e);
                         return;
                     }
                 };
@@ -907,11 +971,11 @@ fn bulk_import_accounts(
                 };
                 match remote_client::upsert_account(&base, &secret, &account_clone).await {
                     Ok(_) => pushed += 1,
-                    Err(e) => eprintln!("[BulkImport] push {} 失败: {}", account_clone.name, e),
+                    Err(e) => eprintln!("[BulkImport] Push {} failed: {}", account_clone.name, e),
                 }
             }
             if pushed > 0 {
-                println!("[BulkImport] 批量导入后已推 {} 个账号到 Server", pushed);
+                println!("[BulkImport] Pushed {} accounts to server after bulk import", pushed);
                 let _ = app_clone.emit("accounts-updated", ());
             }
         });
@@ -1005,11 +1069,11 @@ async fn add_relay_account(
                             "[Relay] upsert to server: id={} status={}",
                             outcome.id, outcome.upserted
                         ),
-                        Err(e) => eprintln!("[Relay] 推送 Server 失败（账号已本地保存）: {}", e),
+                        Err(e) => eprintln!("[Relay] Server push failed (account saved locally): {}", e),
                     }
                 }
             }
-            Err(e) => eprintln!("[Relay] 读取 client 配置失败，未推送 Server: {}", e),
+            Err(e) => eprintln!("[Relay] Could not read client configuration; server push skipped: {}", e),
         }
     }
 
@@ -1139,7 +1203,7 @@ fn import_accounts(
     let missing = new_store.accounts_missing_refresh_token();
     if !missing.is_empty() {
         return Err(format!(
-            "以下账号缺少 refresh_token，无法自动续期，请重新登录后再导入: {}",
+            "These accounts have no refresh_token and cannot renew automatically. Sign in again before importing: {}",
             missing.join(", ")
         ));
     }
@@ -1159,6 +1223,7 @@ async fn save_token_as_account(
     app: &tauri::AppHandle,
     token_res: oauth::TokenResponse,
     notes: Option<String>,
+    target_id: Option<String>,
 ) -> Result<Account, String> {
     if token_res.refresh_token.is_none() {
         return Err("OAuth did not return a refresh_token; automatic renewal is unavailable.".to_string());
@@ -1188,7 +1253,7 @@ async fn save_token_as_account(
             "last_refresh": chrono::Utc::now().to_rfc3339()
         });
 
-        let mut account = store.add_account(user_info.email, auth_json, notes);
+        let mut account = store.save_oauth_account(user_info.email, auth_json, notes, target_id.as_deref())?;
 
         account.refresh_token = token_res.refresh_token.clone();
         if let Some(acc) = store.accounts.get_mut(&account.id) {
@@ -1224,11 +1289,11 @@ async fn save_token_as_account(
                         let _ = app.emit("accounts-updated", ());
                     }
                     println!(
-                        "[Login] 已推送新账号到 Server：id={} action={} quota_refreshed={}",
+                        "[Login] Pushed account to server: id={} action={} quota_refreshed={}",
                         outcome.id, outcome.upserted, outcome.quota_refreshed
                     );
                 }
-                Err(e) => eprintln!("[Login] 推送新账号到 Server 失败: {}", e),
+                Err(e) => eprintln!("[Login] Could not push account to server: {}", e),
             }
         }
     }
@@ -1257,7 +1322,7 @@ async fn force_overwrite_disk_with_current(
         account.auth_json.clone()
     };
     AccountStore::write_codex_auth(&auth_json)?;
-    Ok("已覆盖 ~/.codex/auth.json".to_string())
+    Ok("Updated ~/.codex/auth.json".to_string())
 }
 
 /// 完成 OAuth 登录并保存账号
@@ -1266,13 +1331,15 @@ async fn finalize_oauth_login(
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
     code: String,
+    target_id: Option<String>,
 ) -> Result<Account, String> {
     let token_res = oauth_server::complete_oauth_login(code).await?;
     save_token_as_account(
         &state,
         &app,
         token_res,
-        Some("OpenAI OAuth 登录".to_string()),
+        Some("OpenAI OAuth login".to_string()),
+        target_id,
     )
     .await
 }
@@ -1451,7 +1518,7 @@ async fn switch_account(
             if let Some(current_id) = disk_owner {
                 if store.sync_account_from_auth_json(&current_id, current_auth) {
                     if let Err(e) = store.save() {
-                        eprintln!("[Sync] 保存当前账号失败: {}", e);
+                        eprintln!("[Sync] Could not save current account: {}", e);
                     }
                 }
             }
@@ -1518,24 +1585,24 @@ async fn switch_account(
                 let now = Utc::now().timestamp();
                 // 如果剩余时间小于 5 分钟，则触发刷新
                 if exp - now < 300 {
-                    println!("[Switch] JWT 已过期或即将过期 ({}), 触发自动刷新", exp);
+                    println!("[Switch] JWT expired or expiring soon ({}); refreshing automatically", exp);
                     needs_refresh = true;
                 }
             }
         } else {
-            println!("[Switch] 无法解析 JWT Claims，尝试盲刷");
+            println!("[Switch] Could not parse JWT claims; trying refresh without expiry information");
             needs_refresh = true;
         }
 
         if needs_refresh && is_client_or_solo {
-            println!("[Switch] client/solo 模式：跳过本机 rt 刷新，由 proxy 走 Server 路径");
+            println!("[Switch] Client/solo mode: skipping local refresh; proxy uses server path");
         }
 
         if needs_refresh && !is_client_or_solo && refresh_token.is_some() {
             if let Some(ref rt) = refresh_token {
                 match oauth::refresh_access_token_locked(&target_id, rt).await {
                     Ok(token_res) => {
-                        println!("[Switch] 自动刷新 Token 成功");
+                        println!("[Switch] Automatic token refresh succeeded");
                         let mut store = state.store.lock().map_err(|e| e.to_string())?;
                         if let Some(account) = store.accounts.get_mut(&target_id) {
                             AccountStore::apply_refreshed_tokens(
@@ -1546,7 +1613,7 @@ async fn switch_account(
                                 token_res.expires_in,
                             );
                             if let Err(e) = store.save() {
-                                eprintln!("[Store] 保存失败: {}", e);
+                                eprintln!("[Store] Could not save: {}", e);
                             }
                             (token_res.access_token, token_res.refresh_token)
                         } else {
@@ -1554,7 +1621,7 @@ async fn switch_account(
                         }
                     }
                     Err(e) => {
-                        println!("[Switch] 自动刷新 Token 失败: {}", e);
+                        println!("[Switch] Automatic token refresh failed: {}", e);
                         (access_token, refresh_token)
                     }
                 }
@@ -1569,10 +1636,10 @@ async fn switch_account(
     // 2. 预检（非阻断）：仅尝试读取配额缓存，不触发本地 refresh_token 刷新。
     // 失败不阻断切换，交由 Codex 在实际请求中按需维护 token 生命周期。
     if is_target_relay {
-        println!("[Switch] Relay 类型，跳过 OpenAI usage 预检: {}", target_id);
+        println!("[Switch] Relay account: skipping OpenAI usage preflight: {}", target_id);
     } else {
         println!(
-            "[Switch] 预检目标账号配额（不触发本地 refresh）: {}",
+            "[Switch] Checking target quota without local refresh: {}",
             target_id
         );
         match usage::UsageFetcher::fetch_usage_direct(
@@ -1623,12 +1690,12 @@ async fn switch_account(
                         updated_at: chrono::Utc::now(),
                     });
                     if let Err(e) = store.save() {
-                        eprintln!("[Store] 保存失败: {}", e);
+                        eprintln!("[Store] Could not save: {}", e);
                     }
                 }
             }
             Err(e) => {
-                println!("[Switch] 预检配额失败（忽略，不阻断切换）: {}", e);
+                println!("[Switch] Quota preflight failed; continuing account switch: {}", e);
             }
         }
     } // end if !is_target_relay
@@ -1658,8 +1725,8 @@ async fn switch_account(
         }
     }
     println!(
-        "[Switch] 执行切换...（模式={}）",
-        if hot { "热切" } else { "冷切" }
+        "[Switch] Switching account... (mode={})",
+        if hot { "hot" } else { "cold" }
     );
     if !state
         .refresh_locks
@@ -1679,7 +1746,7 @@ async fn switch_account(
     switch_result?;
     // 切号后代理的远端 token 缓存需失效
     proxy::invalidate_remote_token_cache();
-    println!("[Switch] 切换完成！");
+    println!("[Switch] Account switch completed!");
 
     // 记录切号日志
     {
@@ -1710,7 +1777,7 @@ async fn switch_account(
 
     // 断开所有代理 WebSocket 连接，强制 Codex App 重连使用新 token
     state.ws_disconnect.notify_waiters();
-    println!("[Switch] 已通知代理断开 WebSocket 连接");
+    println!("[Switch] Proxy notified to disconnect WebSocket connections");
 
     // 联动刷新托盘菜单
     crate::tray::update_tray_menu(&app);
@@ -1784,15 +1851,15 @@ async fn push_solo_current_if_needed(state: tauri::State<'_, AppState>, new_id: 
             if let Err(e) =
                 remote_client::push_solo_switch(&base, &secret, new_id, apply_to_disk).await
             {
-                eprintln!("[Switch] push /solo/current 失败（已本地生效）: {}", e);
+                eprintln!("[Switch] Push /solo/current failed (already applied locally): {}", e);
             } else {
                 println!(
-                    "[Switch] 手工切号已同步到 Server (mode={}, apply_to_disk={})",
+                    "[Switch] Manual account switch synced to server (mode={}, apply_to_disk={})",
                     mode, apply_to_disk
                 );
             }
         }
-        Err(e) => eprintln!("[Switch] Server 不可达，切号未同步: {}", e),
+        Err(e) => eprintln!("[Switch] Server unreachable; account switch not synced: {}", e),
     }
 }
 
@@ -1816,7 +1883,7 @@ pub fn start_solo_heartbeat(
                 )
             };
             if mode != "solo" {
-                println!("[Solo] 模式已非 solo（={}），心跳退出", mode);
+                println!("[Solo] Mode is no longer solo (={}); stopping heartbeat", mode);
                 return;
             }
             if !secret.is_empty() {
@@ -1829,16 +1896,16 @@ pub fn start_solo_heartbeat(
                         )
                         .await
                         {
-                            eprintln!("[Solo] 心跳失败: {}", e);
+                            eprintln!("[Solo] Heartbeat failed: {}", e);
                         } else if auto_sync {
                             if let Err(e) =
                                 solo_try_align_current(&store, &app_handle, &base, &secret).await
                             {
-                                eprintln!("[Solo] 自动同号本轮跳过: {}", e);
+                                eprintln!("[Solo] Skipping account alignment this cycle: {}", e);
                             }
                         }
                     }
-                    Err(e) => eprintln!("[Solo] Server 不可达，本轮跳过: {}", e),
+                    Err(e) => eprintln!("[Solo] Server unreachable; skipping this cycle: {}", e),
                 }
             }
             tokio::time::sleep(tokio::time::Duration::from_secs(
@@ -1878,7 +1945,7 @@ async fn solo_try_align_current(
     }
     if !exists_locally {
         return Err(format!(
-            "Server current={} 在本机不存在（可能还没 push 过账号）",
+            "Server current={} does not exist locally (account may not have been pushed)",
             mini_cur
         ));
     }
@@ -1895,7 +1962,60 @@ async fn solo_try_align_current(
     let _ = app.emit("proxy-account-switched", cur.name.unwrap_or_default());
     let _ = app.emit("accounts-updated", ());
     crate::tray::update_tray_menu(app);
-    println!("[Solo] 自动同号 → {}", mini_cur);
+    println!("[Solo] Automatically aligning account → {}", mini_cur);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_priming_monitor(state: State<AppState>) -> Result<serde_json::Value, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let accounts: Vec<_> = store.accounts.values().filter(|a| a.is_chatgpt_oauth()).map(|a| {
+        serde_json::json!({"id":a.id,"name":a.name,"priming":a.window_priming,
+            "blocked": a.is_banned || a.is_logged_out || a.is_token_invalid,
+            "reset_at":a.cached_quota.as_ref().and_then(|q|q.five_hour_reset_at),
+            "quota_updated_at":a.cached_quota.as_ref().map(|q|q.updated_at)})
+    }).collect();
+    Ok(serde_json::json!({"monitor":priming_monitor::snapshot(),"accounts":accounts,"claude":claude_priming::snapshot(),"claude_accounts":claude_priming::snapshots(),
+        "claude_local_owner":claude_priming::owns_local_profiles(&store.settings.remote_mode),
+        "local_owner": !matches!(store.settings.remote_mode.as_str(), "client"|"solo") && window_priming_allowed_here(&store),
+        "mode":store.settings.remote_mode}))
+}
+
+fn override_is_eligible(store: &AccountStore, id: &str) -> bool {
+    let Some(a) = store.accounts.get(id) else { return false; };
+    if a.is_relay() || a.is_antigravity_oauth() || a.is_banned || a.is_logged_out || a.is_token_invalid
+        || store.current.as_deref() == Some(id) || two_pc::reserved(store, id) { return false; }
+    let Some(q) = &a.cached_quota else { return false; };
+    let now = chrono::Utc::now().timestamp();
+    q.is_valid_for_cli && effective_window_left(q.five_hour_left, q.five_hour_reset_at, q.updated_at.timestamp(), now) > 0.0
+        && (q.plan_type == "free" || effective_window_left(q.weekly_left, q.weekly_reset_at, q.updated_at.timestamp(), now) > 0.0)
+}
+
+#[derive(serde::Serialize)]
+struct NextAccountPreview { id: String, name: String, override_allowed: bool }
+
+#[tauri::command]
+fn get_next_account_options(state: State<AppState>) -> Result<serde_json::Value, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let candidates: Vec<_> = score_candidate_accounts(&store).into_iter().map(|(id, name, _)| {
+        let override_allowed = override_is_eligible(&store, &id);
+        NextAccountPreview { id, name, override_allowed }
+    }).collect();
+    Ok(serde_json::json!({"candidates": candidates, "override_id": store.settings.next_account_override}))
+}
+
+#[tauri::command]
+fn set_next_account_override(state: State<AppState>, app: tauri::AppHandle, id: Option<String>) -> Result<(), String> {
+    let mut store = state.store.lock().map_err(|e| e.to_string())?;
+    if let Some(id) = id.as_deref() {
+        if !override_is_eligible(&store, id) || !score_candidate_accounts(&store).iter().any(|c| c.0 == id) {
+            return Err("This account is unavailable, depleted, unverified, or reserved by the other PC. Refresh quotas and choose an eligible account.".into());
+        }
+    }
+    store.settings.next_account_override = id;
+    store.save()?;
+    drop(store);
+    let _ = app.emit("accounts-updated", ());
     Ok(())
 }
 
@@ -1945,7 +2065,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
                 Some(server_cid) => {
                     if local_cid.as_deref() != Some(server_cid.as_str()) {
                         println!(
-                            "[FastAuthSync] Server current ({}) 与本机 ({:?}) 不一致，对齐到 Server",
+                            "[FastAuthSync] Server current ({}) differs from local ({:?}); aligning to server",
                             server_cid, local_cid
                         );
                     }
@@ -1957,9 +2077,9 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
         }
     } else {
         if has_session_anchor {
-            println!("[FastAuthSync] 手机锚生效，本机 current 独立于 Server current");
+            println!("[FastAuthSync] Phone anchor active; local current is independent of server current");
         } else if client_owns_current {
-            println!("[FastAuthSync] 本机拥有 current，本机 current 独立于 Server current");
+            println!("[FastAuthSync] Current account is locally owned and independent of server current");
         }
         local_cid.clone()
     };
@@ -1994,7 +2114,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
     // 3a) disk 归属就是 current（无锚 或 锚==current）：直接写 current 的 token
     if disk_owner == cid {
         if let Err(e) = AccountStore::write_codex_auth_extended_expiry(&cur_token.auth_json) {
-            eprintln!("[FastAuthSync] 写 ~/.codex/auth.json 失败: {}", e);
+            eprintln!("[FastAuthSync] Could not write ~/.codex/auth.json: {}", e);
             return false;
         }
         crate::proxy::invalidate_remote_token_cache();
@@ -2009,7 +2129,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
         Err(e) => {
             // 拉不到锚 token（网络/Server 抖动）→ 不动 disk（保留旧镜像），下轮再试
             eprintln!(
-                "[FastAuthSync] 拉锚 {} token 失败: {}，保留旧 disk",
+                "[FastAuthSync] Could not fetch anchor {} token: {}; preserving disk credentials",
                 disk_owner, e
             );
             return false;
@@ -2023,7 +2143,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
         match remote_client::refresh_token_now(&base, &secret, &disk_owner).await {
             Ok(fresh) => {
                 println!(
-                    "[FastAuthSync] 锚 {} token 剩 {:?}s(<{}s)，已请 Server 强刷",
+                    "[FastAuthSync] Anchor {} token has {:?}s remaining (<{}s); requested server refresh",
                     disk_owner, ttl, ANCHOR_DISK_REFRESH_TTL_THRESHOLD_SECS
                 );
                 anchor_token = fresh;
@@ -2031,7 +2151,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
             Err(e) => {
                 // 强刷失败：用刚拉到的（可能仍有效，只是快过期）先写盘兜底，别让 disk 空着
                 eprintln!(
-                    "[FastAuthSync] 锚 {} 强刷失败: {}，先用现有 token 兜底",
+                    "[FastAuthSync] Anchor {} forced refresh failed: {}; using existing token",
                     disk_owner, e
                 );
             }
@@ -2046,7 +2166,7 @@ pub async fn do_one_fast_auth_sync(store: &std::sync::Arc<std::sync::Mutex<Accou
         let _ = s.save();
     }
     if let Err(e) = AccountStore::write_codex_auth_extended_expiry(&anchor_token.auth_json) {
-        eprintln!("[FastAuthSync] 写锚 disk 失败: {}", e);
+        eprintln!("[FastAuthSync] Could not write anchor credentials: {}", e);
         return false;
     }
     crate::proxy::invalidate_remote_token_cache();
@@ -2060,7 +2180,7 @@ pub fn start_fast_auth_sync(
     store: std::sync::Arc<std::sync::Mutex<AccountStore>>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
-        println!("[FastAuthSync] 快速同步循环已启动（30s，仅 client 模式生效）");
+        println!("[FastAuthSync] Fast sync loop started (30s; client mode only)");
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             do_one_fast_auth_sync(&store).await;
@@ -2090,6 +2210,7 @@ struct QuotaRefreshTarget {
     updated_at: chrono::DateTime<chrono::Utc>,
     window_expired: bool,
     plus_watch: bool,
+    prime_enabled: bool,
     prime_due: WindowPrimeDue,
 }
 
@@ -2173,7 +2294,7 @@ fn switch_to_ready_plus_if_needed(
         });
         let hot = account::should_hot_switch(&s.settings, proxy_running);
         if let Err(error) = s.switch_to(&target_id, hot).and_then(|_| s.save()) {
-            eprintln!("[PlusWatch] 自动切换失败: {}", error);
+            eprintln!("[PlusWatch] Automatic switch failed: {}", error);
             return;
         }
         (target_name, from_name, hot)
@@ -2194,9 +2315,9 @@ fn switch_to_ready_plus_if_needed(
     let _ = app_handle.emit("proxy-account-switched", &target_name);
     let _ = app_handle.emit("accounts-updated", ());
     println!(
-        "[PlusWatch] Plus 5h 已回满，立即切换到 {}（{}切）",
+        "[PlusWatch] Plus 5h quota restored; switching immediately to {} ({} switch)",
         target_name,
-        if hot { "热" } else { "冷" }
+        if hot { "hot" } else { "cold" }
     );
 }
 
@@ -2348,6 +2469,65 @@ fn window_prime_due(account: &Account, now_ts: i64) -> WindowPrimeDue {
         five_hour_reset_at,
         weekly_reset_at,
         bootstrap_request_id,
+    }
+}
+
+/// An unstarted 5h window reports 100% left with a reset_at that slides to "now + window length" on
+/// every fetch; a started window has a fixed reset_at earlier than now + window. This signature does
+/// not depend on catching a stale cache exactly at the boundary, so it also recovers windows missed
+/// across restarts, cache overwrites or peer syncs.
+const IDLE_WINDOW_SLACK_SECS: i64 = 900;
+/// Minimum gap between automatic primes of one account while the idle signature persists.
+const IDLE_PRIME_COOLDOWN_SECS: i64 = 30 * 60;
+/// The non-primary PC only takes over priming after the primary has been silent this long.
+const PEER_TAKEOVER_SECS: i64 = 15 * 60;
+
+fn process_started_at() -> i64 {
+    static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *START.get_or_init(|| chrono::Utc::now().timestamp())
+}
+
+/// With two paired PCs only one primes: the primary always may, the other only after the primary
+/// has been unreachable for PEER_TAKEOVER_SECS.
+fn window_priming_allowed_here(store: &AccountStore) -> bool {
+    if !store.settings.two_pc_enabled || store.settings.two_pc_primary {
+        return true;
+    }
+    // peer_online only means the tailnet sees the peer, not that its switcher answers; decide by contact.
+    let status = two_pc::status();
+    let last_contact = status.peer_seen_at.unwrap_or(0).max(process_started_at());
+    chrono::Utc::now().timestamp() - last_contact >= PEER_TAKEOVER_SECS
+}
+
+fn idle_window_prime_due(
+    account: &Account,
+    five_hour_left: i32,
+    five_hour_reset_at: Option<i64>,
+    primary_window_seconds: Option<i64>,
+    now_ts: i64,
+) -> WindowPrimeDue {
+    let prime = &account.window_priming;
+    if !account.is_chatgpt_oauth() || !prime.five_hour_enabled || prime.weekly_enabled {
+        return WindowPrimeDue::default();
+    }
+    let (Some(reset_at), Some(window)) = (five_hour_reset_at, primary_window_seconds) else {
+        return WindowPrimeDue::default();
+    };
+    if window <= 0 || window > 6 * 3600 || five_hour_left < 100 {
+        return WindowPrimeDue::default();
+    }
+    if reset_at - now_ts < window - IDLE_WINDOW_SLACK_SECS {
+        return WindowPrimeDue::default();
+    }
+    let cooled_down = prime
+        .last_attempt_at
+        .map_or(true, |t| now_ts - t.timestamp() >= IDLE_PRIME_COOLDOWN_SECS);
+    if !cooled_down {
+        return WindowPrimeDue::default();
+    }
+    WindowPrimeDue {
+        five_hour_reset_at: Some(reset_at),
+        ..WindowPrimeDue::default()
     }
 }
 
@@ -2525,8 +2705,24 @@ pub fn start_quota_refresh(
     store: std::sync::Arc<std::sync::Mutex<AccountStore>>,
     app_handle: tauri::AppHandle,
 ) -> tauri::async_runtime::JoinHandle<()> {
+    struct Worker(tauri::async_runtime::JoinHandle<()>);
+    impl Drop for Worker { fn drop(&mut self) { self.0.abort(); } }
     tauri::async_runtime::spawn(async move {
-        println!("[QuotaRefresh] 定时额度刷新已启动");
+        loop {
+            let mut worker = Worker(start_quota_refresh_worker(store.clone(), app_handle.clone()));
+            let result = (&mut worker.0).await;
+            priming_monitor::event("Watchdog", "restarting", &format!("Quota worker stopped ({result:?}). Restarting automatically in 30 seconds."));
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    })
+}
+
+fn start_quota_refresh_worker(
+    store: std::sync::Arc<std::sync::Mutex<AccountStore>>,
+    app_handle: tauri::AppHandle,
+) -> tauri::async_runtime::JoinHandle<()> {
+    tauri::async_runtime::spawn(async move {
+        println!("[QuotaRefresh] Scheduled quota refresh started");
 
         loop {
             let (
@@ -2548,7 +2744,7 @@ pub fn start_quota_refresh(
                     && apply_automatic_window_priming_defaults(&mut s)
                 {
                     let _ = s.save();
-                    println!("[WindowPrime] 已应用订阅账号自动管理默认值");
+                    println!("[WindowPrime] Applied automatic management defaults for subscription accounts");
                 }
                 (
                     s.settings.quota_refresh_enabled,
@@ -2569,6 +2765,10 @@ pub fn start_quota_refresh(
                 )
             };
 
+            let owner = if matches!(remote_mode.as_str(), "client" | "solo") { "server" }
+                else if store.lock().map(|s| window_priming_allowed_here(&s)).unwrap_or(false) { "this_pc" } else { "primary_pc" };
+            priming_monitor::tick(owner);
+
             // client / solo 模式：强制从 Server 拉 /quotas，忽略 enabled 开关；
             // 下方 fall-through 的本地 batch refresh（含 oauth::refresh_access_token）
             // 在这两种模式下都不能跑（rt 是 Server 的权威）。solo 同样进这条 Server-sync
@@ -2578,7 +2778,7 @@ pub fn start_quota_refresh(
             if is_client_or_solo {
                 if secret.is_empty() {
                     println!(
-                        "[QuotaRefresh] {} 模式但未配置 secret，跳过本轮",
+                        "[QuotaRefresh] {} mode has no secret configured; skipping this cycle",
                         remote_mode
                     );
                     tokio::time::sleep(tokio::time::Duration::from_secs(
@@ -2620,7 +2820,7 @@ pub fn start_quota_refresh(
                                     {
                                         Ok(outcome) => {
                                             println!(
-                                                "[QuotaRefresh] 后台补推成功: id={} name={} action={}",
+                                                "[QuotaRefresh] Background push succeeded: id={} name={} action={}",
                                                 cand.id, cand.name, outcome.upserted
                                             );
                                             remote_ids.insert(cand.id.clone());
@@ -2633,7 +2833,7 @@ pub fn start_quota_refresh(
                                         Err(e) => {
                                             // 不丢，由 10 分钟宽限期保护；下个 5 分钟周期继续重试
                                             eprintln!(
-                                                "[QuotaRefresh] 后台补推失败 id={} name={}: {}",
+                                                "[QuotaRefresh] Background push failed id={} name={}: {}",
                                                 cand.id, cand.name, e
                                             );
                                         }
@@ -2641,7 +2841,7 @@ pub fn start_quota_refresh(
                                 }
                                 if pushed_now > 0 {
                                     println!(
-                                        "[QuotaRefresh] 后台补推完成: {} 条新账号同步到 Server",
+                                        "[QuotaRefresh] Background push completed: {} new accounts synced to server",
                                         pushed_now
                                     );
                                 }
@@ -2706,7 +2906,7 @@ pub fn start_quota_refresh(
                                                 let age = now.signed_duration_since(acc.created_at);
                                                 if age < grace {
                                                     println!(
-                                                        "[QuotaRefresh] 跳过 prune（{}s 宽限期内）: id={} name={}",
+                                                        "[QuotaRefresh] Skipping pruning within {}s grace period: id={} name={}",
                                                         age.num_seconds(),
                                                         id,
                                                         acc.name
@@ -2769,7 +2969,7 @@ pub fn start_quota_refresh(
                                                                 != Some(cid.as_str())
                                                             {
                                                                 println!(
-                                                                "[QuotaRefresh] client 对齐 current → {}",
+                                                                "[QuotaRefresh] Client aligning current → {}",
                                                                 cur.name.clone().unwrap_or_default()
                                                             );
                                                             }
@@ -2779,7 +2979,7 @@ pub fn start_quota_refresh(
                                                         };
                                                         if !allow_disk {
                                                         println!(
-                                                            "[QuotaRefresh] 手机锚生效，跳过写 ~/.codex/auth.json（{} != anchor）",
+                                                            "[QuotaRefresh] Phone anchor active; skipping ~/.codex/auth.json write ({} != anchor)",
                                                             cur.name.clone().unwrap_or_default()
                                                         );
                                                     } else if let Err(e) =
@@ -2789,12 +2989,12 @@ pub fn start_quota_refresh(
                                                     {
                                                         // client 模式：用 extended_expiry 防 codex 自刷
                                                         eprintln!(
-                                                            "[QuotaRefresh] 写 ~/.codex/auth.json 失败: {}",
+                                                            "[QuotaRefresh] Could not write ~/.codex/auth.json: {}",
                                                             e
                                                         );
                                                     } else {
                                                         println!(
-                                                            "[QuotaRefresh] client 已写 ~/.codex/auth.json（{}）",
+                                                            "[QuotaRefresh] Client wrote ~/.codex/auth.json ({})",
                                                             cur.name.unwrap_or_default()
                                                         );
                                                     }
@@ -2804,7 +3004,7 @@ pub fn start_quota_refresh(
                                                     }
                                                     Err(e) => {
                                                         eprintln!(
-                                                        "[QuotaRefresh] 拉 Server current token 失败: {}",
+                                                        "[QuotaRefresh] Could not fetch server current token: {}",
                                                         e
                                                     );
                                                     }
@@ -2814,16 +3014,16 @@ pub fn start_quota_refresh(
                                     }
                                 } // end: should_follow_server_current
                                 println!(
-                                    "[QuotaRefresh] {} 从 Server 同步 {} 个额度，删除本地残留 {} 个",
+                                    "[QuotaRefresh] {} synced {} quotas from server; removed {} stale local records",
                                     remote_mode, updated, pruned
                                 );
                                 let _ = app_handle.emit("accounts-updated", ());
                                 switch_to_ready_plus_if_needed(&store, &app_handle);
                             }
-                            Err(e) => println!("[QuotaRefresh] client 拉取 /quotas 失败: {}", e),
+                            Err(e) => println!("[QuotaRefresh] Client /quotas request failed: {}", e),
                         }
                     }
-                    Err(e) => println!("[QuotaRefresh] client Server 不可达: {}", e),
+                    Err(e) => println!("[QuotaRefresh] Client server unreachable: {}", e),
                 }
                 let sync_minutes = if any_plus_watch {
                     5
@@ -2844,7 +3044,7 @@ pub fn start_quota_refresh(
             // Server（server 模式）若检测到有活跃 solo client，让位：跳过本轮保活，避免
             // 双端并发 refresh 同一账号的 refresh_token 造成 rotate 冲突。
             if remote_mode == "server" && crate::remote_server::solo_is_active() {
-                println!("[QuotaRefresh] 检测到活跃 solo client，跳过本轮（让位）");
+                println!("[QuotaRefresh] Active solo client detected; yielding this cycle");
                 tokio::time::sleep(tokio::time::Duration::from_secs(
                     u64::from(interval_minutes) * 60,
                 ))
@@ -2891,6 +3091,7 @@ pub fn start_quota_refresh(
                             updated_at: updated,
                             window_expired: expired,
                             plus_watch,
+                            prime_enabled: a.window_priming.enabled(),
                             prime_due: window_prime_due(a, now_ts),
                         }
                     })
@@ -2903,6 +3104,7 @@ pub fn start_quota_refresh(
                     .iter()
                     .filter(|target| {
                         target.plus_watch
+                            || target.prime_enabled
                             || target.prime_due.any()
                             || (enabled && target.window_expired)
                     })
@@ -2939,7 +3141,7 @@ pub fn start_quota_refresh(
 
                 if !expired.is_empty() {
                     println!(
-                        "[QuotaRefresh] 检测到 {} 个 window 已 reset 的账号，优先刷新",
+                        "[QuotaRefresh] Detected {} accounts with reset windows; refreshing first",
                         expired.len()
                     );
                 }
@@ -2954,7 +3156,7 @@ pub fn start_quota_refresh(
             for target in &targets {
                 let id = &target.id;
                 let name = &target.name;
-                println!("[QuotaRefresh] 刷新 {} ...", name);
+                println!("[QuotaRefresh] Refreshing {} ...", name);
 
                 let (at, aid, rt, is_uid_dup) = {
                     let s = store.lock().unwrap();
@@ -2977,7 +3179,7 @@ pub fn start_quota_refresh(
                     Some(t) => t,
                     None if is_uid_dup => {
                         println!(
-                            "[QuotaRefresh] {} 是同 uid 次要副本且无缓存 token，跳过(不 rotate rt 防互相轮废)",
+                            "[QuotaRefresh] {} is a secondary copy of the same user without cached token; skipping to avoid refresh-token conflicts",
                             name
                         );
                         continue;
@@ -3001,7 +3203,7 @@ pub fn start_quota_refresh(
                                     res.access_token
                                 }
                                 Err(e) => {
-                                    println!("[QuotaRefresh] {} token 刷新失败: {}", name, e);
+                                    println!("[QuotaRefresh] {} token refresh failed: {}", name, e);
                                     continue;
                                 }
                             }
@@ -3022,32 +3224,61 @@ pub fn start_quota_refresh(
                 {
                     Ok((usage_before_prime, _)) => {
                         let mut usage = usage_before_prime;
-                        if target.prime_due.any() {
+                        let prime_due = {
+                            let now_ts = chrono::Utc::now().timestamp();
+                            match store.lock() {
+                                Ok(s) if window_priming_allowed_here(&s) => {
+                                    if target.prime_due.any() {
+                                        target.prime_due.clone()
+                                    } else {
+                                        s.accounts
+                                            .get(id)
+                                            .map(|a| {
+                                                idle_window_prime_due(
+                                                    a,
+                                                    usage.five_hour_left,
+                                                    usage.five_hour_reset_at,
+                                                    usage.primary_window_seconds,
+                                                    now_ts,
+                                                )
+                                            })
+                                            .unwrap_or_default()
+                                    }
+                                }
+                                _ => WindowPrimeDue::default(),
+                            }
+                        };
+                        if prime_due.any() {
                             let quota_available = usage.five_hour_left > 0 && usage.weekly_left > 0;
                             if quota_available {
                                 println!(
-                                    "[WindowPrime] {} 到点，发送一次最小 Codex 请求（5h={} weekly={} bootstrap={}）",
+                                    "[WindowPrime] {} window due; sending one minimal Codex request (5h={} weekly={} bootstrap={})",
                                     name,
-                                    target.prime_due.five_hour_reset_at.is_some(),
-                                    target.prime_due.weekly_reset_at.is_some(),
-                                    target.prime_due.bootstrap_request_id.is_some()
+                                    prime_due.five_hour_reset_at.is_some(),
+                                    prime_due.weekly_reset_at.is_some(),
+                                    prime_due.bootstrap_request_id.is_some()
                                 );
-                                // 先持久化 reset_at 占位，再发真实请求。保存失败或已被另一轮
+                                // 先持久化 reset_at 占位，再发真实请求。Could not save或已被另一轮
                                 // 抢先占位时都不发送，保证同一窗口最多一次。
                                 let reserved = if let Ok(mut s) = store.lock() {
+                                    let previous = s.accounts.get(id).map(|a| a.window_priming.clone());
                                     let reserved = s
                                         .accounts
                                         .get_mut(id)
                                         .map(|acc| {
-                                            reserve_window_prime_attempt(acc, &target.prime_due)
+                                            reserve_window_prime_attempt(acc, &prime_due)
                                         })
                                         .unwrap_or(false);
                                     if reserved {
                                         match s.save() {
                                             Ok(()) => true,
                                             Err(e) => {
+                                                if let (Some(previous), Some(acc)) = (previous, s.accounts.get_mut(id)) {
+                                                    acc.window_priming = previous;
+                                                }
+                                                priming_monitor::event(name, "storage_error", "Could not persist duplicate-request protection. Request cancelled; will retry storage on the next cycle.");
                                                 eprintln!(
-                                                    "[WindowPrime] {} 保存防重占位失败，取消请求: {}",
+                                                    "[WindowPrime] {} could not persist deduplication marker; cancelling request: {}",
                                                     name, e
                                                 );
                                                 false
@@ -3059,9 +3290,10 @@ pub fn start_quota_refresh(
                                 } else {
                                     false
                                 };
+                                if reserved { priming_monitor::event(name, "sending", "Sending one minimal request for a due or unstarted quota window."); }
                                 if !reserved {
                                     println!(
-                                        "[WindowPrime] {} 同一 reset_at 已尝试或无法持久化，跳过",
+                                        "[WindowPrime] {} already attempted this reset_at or could not persist; skipping",
                                         name
                                     );
                                 } else {
@@ -3074,12 +3306,13 @@ pub fn start_quota_refresh(
                                     .await
                                     {
                                         Ok(result) if result.ok => {
-                                            println!("[WindowPrime] ✅ {} 周期保鲜成功", name);
+                                            priming_monitor::event(name, "success", "Priming response completed. Rechecking quota reset time.");
+                                            println!("[WindowPrime] ✅ {} quota window priming succeeded", name);
                                             if let Ok(mut s) = store.lock() {
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         true,
                                                         None,
@@ -3102,48 +3335,66 @@ pub fn start_quota_refresh(
                                             )
                                             .await
                                             {
-                                                Ok((fresh_usage, _)) => usage = fresh_usage,
-                                                Err(e) => println!(
-                                                    "[WindowPrime] {} 周期保鲜成功，但重拉额度失败: {}",
-                                                    name, e
-                                                ),
+                                                Ok((fresh_usage, _)) => {
+                                                    priming_monitor::event(name, "quota_checked", "Quota refreshed after completed priming request; watching the reset deadline on later checks.");
+                                                    usage = fresh_usage;
+                                                },
+                                                Err(e) => {
+                                                    priming_monitor::event(name, "quota_error", "Priming completed, but the confirmation quota fetch failed. Retrying quota checks automatically; not resending the completed prime.");
+                                                    println!("[WindowPrime] {} quota confirmation failed: {}", name, e);
+                                                },
                                             }
                                         }
                                         Ok(result) => {
+                                            if result.status_code == 401 && !is_uid_dup {
+                                                if let Some(rt) = rt.as_deref() {
+                                                    match oauth::refresh_access_token_locked(id, rt).await {
+                                                        Ok(tokens) => {
+                                                            if let Ok(mut s) = store.lock() {
+                                                                if let Some(acc) = s.accounts.get_mut(id) {
+                                                                    AccountStore::apply_refreshed_tokens(acc, tokens.access_token, tokens.refresh_token, tokens.id_token, tokens.expires_in);
+                                                                    let _ = s.save();
+                                                                }
+                                                            }
+                                                            priming_monitor::event(name, "recovered", "Renewed expired access token automatically. The watchdog will verify quota before another prime.");
+                                                        }
+                                                        Err(error) => priming_monitor::event(name, "auth_required", &format!("Token renewal failed: {error}. Revoked logins require signing in again.")),
+                                                    }
+                                                }
+                                            }
                                             let error = result.error.unwrap_or_else(|| {
                                                 format!("HTTP {}", result.status_code)
                                             });
+                                            priming_monitor::event(name, "failed", &format!("HTTP {}: {}. Quota will be rechecked automatically.", result.status_code, error));
                                             println!(
-                                                "[WindowPrime] {} 周期保鲜失败 ({}): {}",
+                                                "[WindowPrime] {} quota window priming failed ({}): {}",
                                                 name, result.status_code, error
                                             );
                                             if let Ok(mut s) = store.lock() {
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         false,
                                                         Some(error),
                                                     );
-                                                    if result.status_code == 401 {
-                                                        acc.is_token_invalid = true;
-                                                    }
                                                     let _ = s.save();
                                                 }
                                             }
                                         }
                                         Err(error) => {
+                                            priming_monitor::event(name, "checking", &format!("{}. Outcome uncertain; preserving deduplication marker. Automatic quota checks will recover a confirmed idle window after cooldown.", error));
                                             // 请求是否到达上游不可判定，因此保留“已尝试”占位，绝不自动重发。
                                             println!(
-                                                "[WindowPrime] {} 周期保鲜网络失败（不会自动重试）: {}",
+                                                "[WindowPrime] {} quota window priming network failure (no automatic retry): {}",
                                                 name, error
                                             );
                                             if let Ok(mut s) = store.lock() {
                                                 if let Some(acc) = s.accounts.get_mut(id) {
                                                     record_window_prime_result(
                                                         acc,
-                                                        &target.prime_due,
+                                                        &prime_due,
                                                         true,
                                                         false,
                                                         Some(error),
@@ -3158,15 +3409,16 @@ pub fn start_quota_refresh(
                                 // 例如 5h 到点但周额度仍为 0：当前请求必然 429，不浪费调用。
                                 // 该 reset 视为已处理；周窗口真正到点时会由自己的 reset_at 再触发。
                                 let reason = format!(
-                                    "额度不可用，跳过周期保鲜（5h={}%, weekly={}%)",
+                                    "Quota unavailable; skipping quota window priming（5h={}%, weekly={}%)",
                                     usage.five_hour_left, usage.weekly_left
                                 );
+                                priming_monitor::event(name, "waiting", &reason);
                                 println!("[WindowPrime] {} {}", name, reason);
                                 if let Ok(mut s) = store.lock() {
                                     if let Some(acc) = s.accounts.get_mut(id) {
                                         record_window_prime_result(
                                             acc,
-                                            &target.prime_due,
+                                            &prime_due,
                                             true,
                                             false,
                                             Some(reason),
@@ -3203,7 +3455,7 @@ pub fn start_quota_refresh(
                             }
                         }
                         println!(
-                            "[QuotaRefresh] {} → 5h:{}% 周:{}%",
+                            "[QuotaRefresh] {} → 5h:{}% weekly:{}%",
                             name, usage.five_hour_left, usage.weekly_left
                         );
 
@@ -3225,7 +3477,23 @@ pub fn start_quota_refresh(
                         switch_to_ready_plus_if_needed(&store, &app_handle);
                     }
                     Err(e) => {
-                        println!("[QuotaRefresh] {} 额度查询失败: {}", name, e);
+                        if (e.contains("TOKEN_INVALID") || e.contains("401")) && !is_uid_dup {
+                            if let Some(rt) = rt.as_deref() {
+                                if let Ok(tokens) = oauth::refresh_access_token_locked(id, rt).await {
+                                    if let Ok(mut s) = store.lock() {
+                                        if let Some(acc) = s.accounts.get_mut(id) {
+                                            AccountStore::apply_refreshed_tokens(acc, tokens.access_token, tokens.refresh_token, tokens.id_token, tokens.expires_in);
+                                            acc.is_token_invalid = false;
+                                            let _ = s.save();
+                                        }
+                                    }
+                                    priming_monitor::event(name, "recovered", "Quota authentication repaired by renewing access token. Rechecking on the next cycle.");
+                                    continue;
+                                }
+                            }
+                        }
+                        priming_monitor::event(name, "quota_error", &format!("Quota check failed: {e}. Retrying on the next watchdog cycle."));
+                        println!("[QuotaRefresh] {} quota lookup failed: {}", name, e);
                         // 封号/失效标记
                         if e.contains("ACCOUNT_BANNED") {
                             if let Ok(mut s) = store.lock() {
@@ -3254,6 +3522,8 @@ pub fn start_quota_refresh(
 
             // 整轮跑完后再 sleep 到下一周期（没有目标的时候缩短到 60s）
             let next_sleep_secs = if targets.is_empty() {
+                60
+            } else if targets.iter().any(|target| target.prime_enabled) {
                 60
             } else if targets.iter().any(|target| target.plus_watch) {
                 5 * 60
@@ -3360,6 +3630,14 @@ pub fn score_candidate_accounts(store: &AccountStore) -> Vec<(String, String, f6
     // 按得分从高到低排序
     scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
     two_pc::prefer_separate(store, &mut scored);
+    if let Some(id) = store.settings.next_account_override.as_deref() {
+        if override_is_eligible(store, id) {
+            if let Some(index) = scored.iter().position(|c| c.0 == id) {
+                let candidate = scored.remove(index);
+                scored.insert(0, candidate);
+            }
+        }
+    }
     scored
 }
 
@@ -3389,7 +3667,7 @@ pub async fn switch_to_next_account_internal(
 
     // 2. 按得分从高到低尝试，查 API 确认额度后切换
     for (target_id, target_name, score) in &candidates {
-        println!("[SmartSwitch] 候选: {} (评分 {:.0})", target_name, score);
+        println!("[SmartSwitch] Candidate: {} (score {:.0})", target_name, score);
 
         // Relay 类型不走 OpenAI usage API（中转站不支持），直接接受候选
         let is_relay = state
@@ -3400,7 +3678,7 @@ pub async fn switch_to_next_account_internal(
             .unwrap_or(false);
         if is_relay {
             println!(
-                "[SmartSwitch] Relay 类型，跳过 quota 检查直接切换: {}",
+                "[SmartSwitch] Relay account: switching without quota check: {}",
                 target_name
             );
             return switch_account(state, app.clone(), target_id.clone()).await;
@@ -3415,11 +3693,11 @@ pub async fn switch_to_next_account_internal(
                     || e.contains("TOKEN_INVALID")
                     || e.contains("ACCOUNT_LOGGED_OUT")
                 {
-                    println!("[SmartSwitch] 账号 {} 已封禁/失效/登出，跳过", target_name);
+                    println!("[SmartSwitch] Account {} banned, invalid, or logged out; skipping", target_name);
                     continue;
                 }
                 println!(
-                    "[SmartSwitch] 账号 {} 额度查询失败: {}，跳过",
+                    "[SmartSwitch] Account {} quota lookup failed: {}; skipping",
                     target_name, e
                 );
                 continue;
@@ -3437,12 +3715,12 @@ pub async fn switch_to_next_account_internal(
 
         if has_quota {
             println!(
-                "[SmartSwitch] 选中最优账号: {} ({}, 5h={}%, 周={}%)",
+                "[SmartSwitch] Selected best account: {} ({}, 5h={}%, weekly={}%)",
                 target_name, quota.plan_type, quota.five_hour_left, quota.weekly_left
             );
             return switch_account(state, app.clone(), target_id.clone()).await;
         } else {
-            println!("[SmartSwitch] 账号 {} 额度已耗尽，继续找", target_name);
+            println!("[SmartSwitch] Account {} quota exhausted; trying next", target_name);
         }
     }
 
@@ -3478,7 +3756,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
         at
     } else if is_client_or_solo {
         return Err(
-            "TOKEN_INVALID:client/solo 模式禁止本机 rt 刷新；请确认账号已同步到 Server".to_string(),
+            "TOKEN_INVALID:Local refresh is disabled in client/solo mode. Make sure this account is synced to the server.".to_string(),
         );
     } else if let Some(ref rt) = refresh_token {
         match crate::oauth::refresh_access_token_locked(&id, rt).await {
@@ -3494,7 +3772,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                         token_res.expires_in,
                     );
                     if let Err(e) = store.save() {
-                        eprintln!("[Store] 保存失败: {}", e);
+                        eprintln!("[Store] Could not save: {}", e);
                     }
                 }
                 token_res.access_token
@@ -3502,7 +3780,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
             Err(e) => {
                 if crate::scheduler::is_logged_out_error(&e) {
                     return Err(
-                        "ACCOUNT_LOGGED_OUT:登录已失效，refresh_token 已过期或被撤销，请重新登录"
+                        "ACCOUNT_LOGGED_OUT:Login expired or revoked. Sign in again to renew the refresh token."
                             .to_string(),
                     );
                 }
@@ -3510,7 +3788,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                     return Err(format!("TOKEN_INVALID:Token refresh failed: {}", e));
                 }
                 return Err(format!(
-                    "TOKEN_REFRESH_TRANSIENT:刷新请求失败，暂未判定账号失效: {}",
+                    "TOKEN_REFRESH_TRANSIENT:Refresh request failed temporarily; account has not been marked invalid: {}",
                     e
                 ));
             }
@@ -3538,7 +3816,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                 account.is_token_invalid = false;
                 account.is_logged_out = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -3550,7 +3828,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                 account.is_banned = false;
                 account.is_logged_out = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -3562,7 +3840,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                 account.is_banned = false;
                 account.is_token_invalid = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -3583,7 +3861,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
                 res.expires_in,
             );
             if let Err(e) = store.save() {
-                eprintln!("[Store] 保存失败: {}", e);
+                eprintln!("[Store] Could not save: {}", e);
             }
         }
     }
@@ -3598,7 +3876,7 @@ async fn get_quota_internal(state: &AppState, id: String) -> Result<UsageDisplay
             account.is_logged_out = false;
             scheduler::clear_recovered_reused_error(account);
             if let Err(e) = store.save() {
-                eprintln!("[Store] 保存失败: {}", e);
+                eprintln!("[Store] Could not save: {}", e);
             }
         }
     }
@@ -3634,7 +3912,7 @@ async fn get_desktop_referral_eligibility(
     program: String,
 ) -> Result<serde_json::Value, String> {
     let (token, aid) =
-        resolve_account_access_token(&state, &id, "该账号不支持 ChatGPT Desktop 邀请").await?;
+        resolve_account_access_token(&state, &id, "This account does not support ChatGPT Desktop invitations").await?;
     referrals::eligibility(&token, aid.as_deref(), &program).await
 }
 
@@ -3646,7 +3924,7 @@ async fn get_desktop_referral_tracking(
     cursor: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (token, aid) =
-        resolve_account_access_token(&state, &id, "该账号不支持 ChatGPT Desktop 邀请").await?;
+        resolve_account_access_token(&state, &id, "This account does not support ChatGPT Desktop invitations").await?;
     referrals::tracking(&token, aid.as_deref(), &program, cursor.as_deref()).await
 }
 
@@ -3659,7 +3937,7 @@ async fn send_desktop_referral_invite(
     expected: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let (token, aid) =
-        resolve_account_access_token(&state, &id, "该账号不支持 ChatGPT Desktop 邀请").await?;
+        resolve_account_access_token(&state, &id, "This account does not support ChatGPT Desktop invitations").await?;
     referrals::send(&token, aid.as_deref(), &program, emails, expected).await
 }
 
@@ -3710,7 +3988,7 @@ async fn send_codex_invite(
         at
     } else if is_client_or_solo {
         return Err(
-            "TOKEN_INVALID:client/solo 模式禁止本机 rt 刷新；请确认账号已同步到 Server".to_string(),
+            "TOKEN_INVALID:Local refresh is disabled in client/solo mode. Make sure this account is synced to the server.".to_string(),
         );
     } else if let Some(ref rt) = refresh_token {
         match crate::oauth::refresh_access_token_locked(&id, rt).await {
@@ -3770,7 +4048,7 @@ async fn send_codex_wakeup(
         at
     } else if is_client_or_solo {
         return Err(
-            "TOKEN_INVALID:client/solo 模式禁止本机 rt 刷新；请确认账号已同步到 Server".to_string(),
+            "TOKEN_INVALID:Local refresh is disabled in client/solo mode. Make sure this account is synced to the server.".to_string(),
         );
     } else if let Some(ref rt) = refresh_token {
         match crate::oauth::refresh_access_token_locked(&id, rt).await {
@@ -3835,7 +4113,7 @@ async fn resolve_account_access_token(
         at
     } else if is_client_or_solo {
         return Err(
-            "TOKEN_INVALID:client/solo 模式禁止本机 rt 刷新；请确认账号已同步到 Server".to_string(),
+            "TOKEN_INVALID:Local refresh is disabled in client/solo mode. Make sure this account is synced to the server.".to_string(),
         );
     } else if let Some(ref rt) = refresh_token {
         match crate::oauth::refresh_access_token_locked(id, rt).await {
@@ -3871,7 +4149,7 @@ async fn list_reset_credits(
     id: String,
 ) -> Result<Vec<usage::ResetCreditItem>, String> {
     let (access_token, account_id) =
-        resolve_account_access_token(&state, &id, "RELAY_ACCOUNT:中转站账号没有主动重置次数")
+        resolve_account_access_token(&state, &id, "RELAY_ACCOUNT:Relay accounts do not provide manual reset counts")
             .await?;
     usage::list_reset_credits(&access_token, account_id.as_deref()).await
 }
@@ -3885,7 +4163,7 @@ async fn consume_reset_credit(
     id: String,
 ) -> Result<usage::ResetCreditResult, String> {
     let (access_token, account_id) =
-        resolve_account_access_token(&state, &id, "RELAY_ACCOUNT:中转站账号不支持主动重置").await?;
+        resolve_account_access_token(&state, &id, "RELAY_ACCOUNT:Relay accounts do not support manual resets").await?;
     usage::consume_reset_credit(&access_token, account_id.as_deref()).await
 }
 
@@ -4047,6 +4325,18 @@ fn check_codex_login() -> Result<bool, String> {
     Ok(AccountStore::codex_auth_path().exists())
 }
 
+/// Renew an idle account's token now (same logic as the automatic renewal loop).
+#[tauri::command]
+async fn heal_account_token(
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<token_heal::HealOutcome, String> {
+    let outcome = token_heal::heal_account(&state.store, &id).await;
+    let _ = app.emit("accounts-updated", ());
+    Ok(outcome)
+}
+
 /// 获取指定账号的用量信息（不切换账号）
 #[tauri::command]
 async fn get_quota_by_id(
@@ -4084,7 +4374,7 @@ async fn get_quota_by_id(
 
         if anchor_owns_disk {
             println!(
-                "[Quota] 手机锚生效，disk 归 anchor，跳过 current({}) 的 disk 一致性校验",
+                "[Quota] Phone anchor owns disk credentials; skipping disk identity check for current ({})",
                 id
             );
         } else {
@@ -4099,20 +4389,20 @@ async fn get_quota_by_id(
 
             if !AccountStore::auth_identity_matches(&local_auth, &official_auth) {
                 return Err(
-                    "当前激活账号与 ~/.codex/auth.json 身份不匹配，已拒绝覆盖，请先在 Codex 中切回同一账号".to_string(),
+                    "The active account does not match ~/.codex/auth.json. Overwrite rejected. Switch Codex back to the same account first.".to_string(),
                 );
             }
 
             if local_auth != official_auth {
                 println!(
-                    "[Quota] 当前激活账号 {}：检测到官方 auth.json 变更，按权威源同步。",
+                    "[Quota] Active account {}: auth.json changed; syncing from authoritative source.",
                     id
                 );
                 if store.sync_account_from_auth_json(&id, official_auth) {
                     store.save()?;
                 }
             } else {
-                println!("[Quota] 当前激活账号 {}：已与官方 auth.json 保持一致。", id);
+                println!("[Quota] Active account {} now matches auth.json.", id);
             }
         }
     }
@@ -4143,7 +4433,7 @@ async fn get_quota_by_id(
         at
     } else if is_client_or_solo {
         return Err(
-            "TOKEN_INVALID:client/solo 模式禁止本机 rt 刷新；请确认账号已同步到 Server".to_string(),
+            "TOKEN_INVALID:Local refresh is disabled in client/solo mode. Make sure this account is synced to the server.".to_string(),
         );
     } else if let Some(ref rt) = refresh_token {
         match crate::oauth::refresh_access_token_locked(&id, rt).await {
@@ -4158,7 +4448,7 @@ async fn get_quota_by_id(
                         token_res.expires_in,
                     );
                     if let Err(e) = store.save() {
-                        eprintln!("[Store] 保存失败: {}", e);
+                        eprintln!("[Store] Could not save: {}", e);
                     }
                 }
                 token_res.access_token
@@ -4188,7 +4478,7 @@ async fn get_quota_by_id(
                 account.is_token_invalid = false;
                 account.is_logged_out = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -4200,7 +4490,7 @@ async fn get_quota_by_id(
                 account.is_banned = false;
                 account.is_logged_out = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -4212,7 +4502,7 @@ async fn get_quota_by_id(
                 account.is_banned = false;
                 account.is_token_invalid = false;
                 if let Err(e) = store.save() {
-                    eprintln!("[Store] 保存失败: {}", e);
+                    eprintln!("[Store] Could not save: {}", e);
                 }
             }
             return Err(e.clone());
@@ -4347,7 +4637,7 @@ async fn reload_ide_windows(use_window_reload: bool) -> Result<Vec<String>, Stri
 
     for ide in &ides {
         if let Err(e) = ide_control::reload_ide(ide, use_window_reload) {
-            println!("重载 {} 失败: {}", ide, e);
+            println!("Could not reload {}: {}", ide, e);
         } else {
             reloaded.push(ide.clone());
         }
@@ -5321,7 +5611,7 @@ fn kill_codex_processes() -> Result<String, String> {
     if n > 0 {
         Ok(format!("Stopped {} Codex process(es).", n))
     } else {
-        Ok("未找到运行中的 codex 进程".to_string())
+        Ok("No running Codex process found".to_string())
     }
 }
 
@@ -5403,7 +5693,7 @@ fn set_proxy_env(port: u16, enable: bool) -> Result<String, String> {
         "Proxy removed; CLI + Desktop use direct mode"
     };
     Ok(format!(
-        "{} ({})。\n终端：新窗口生效\nCodex App：重启后生效",
+        "{} ({}).\nTerminal: applies to new windows\nCodex App: restart to apply",
         status,
         results.join(", ")
     ))
@@ -5799,8 +6089,8 @@ fn sync_active_with_disk(state: State<AppState>, app: tauri::AppHandle) -> Resul
     if let Some(anchor_id) = store.session_anchor_id() {
         if store.current.as_deref() != Some(anchor_id.as_str()) {
             return Err(
-                "手机锚生效中：disk 是 anchor 的镜像，不能用它对齐 current。\
-                 想离开 anchor 模式请先在 anchor 账号上点 📱 按钮取消"
+                "Phone anchor is active: disk credentials belong to the anchor and cannot be used to align the current account. \
+                 To leave anchor mode, click the anchor account’s phone button to disable it."
                     .to_string(),
             );
         }
@@ -6032,7 +6322,7 @@ async fn remote_pull_all_tokens(
         .map(|store| store.session_anchor_id().is_some())
         .unwrap_or(false);
     if has_session_anchor {
-        println!("[RemotePull] 手机锚生效，保留本机 current；仅同步 Server 账号 Token");
+        println!("[RemotePull] Phone anchor active; preserving local current and syncing only server account tokens");
     } else if let Some(cid) = cur_id.as_ref() {
         let (auth_opt, allow_disk) = {
             let store = state.store.lock().map_err(|e| e.to_string())?;
@@ -6049,7 +6339,7 @@ async fn remote_pull_all_tokens(
                     let _ = store.save();
                 }
                 println!(
-                    "[RemotePull] 手机锚生效，跳过写 ~/.codex/auth.json（current={} != anchor）",
+                    "[RemotePull] Phone anchor active; skipping ~/.codex/auth.json write (current={} != anchor)",
                     cid
                 );
             } else if let Err(e) = account::AccountStore::write_codex_auth(&auth) {
@@ -6136,7 +6426,7 @@ async fn remote_refresh_account_quota(
                 return Err(e);
             }
             println!(
-                "[Quota] Server 没有账号 {}，fallback 到本地直查（可能是刚导入未推 Server）",
+                "[Quota] Account {} missing from server; checking locally (may have been imported but not pushed)",
                 id
             );
             get_quota_by_id(state, app, id).await
@@ -6265,11 +6555,11 @@ fn restore_anchor_disk_on_exit(reason: &str) {
     };
     match guard.restore_disk_real_expiry_for_anchor() {
         Ok(true) => eprintln!(
-            "[{}] 已恢复 ~/.codex/auth.json 真实 expires_at（anchor 释放给 Codex.app）",
+            "[{}] Restored real expires_at in ~/.codex/auth.json; released anchor to Codex App",
             reason
         ),
         Ok(false) => {}
-        Err(e) => eprintln!("[{}] anchor expires_at 恢复失败: {}", reason, e),
+        Err(e) => eprintln!("[{}] Could not restore anchor expires_at: {}", reason, e),
     }
 }
 
@@ -6325,24 +6615,24 @@ pub fn run() {
                     let url_str = url.to_string();
                     match deep_link::parse(&url_str) {
                         Ok(payload) => {
-                            println!("[DeepLink] 解析成功: {} → {}", payload.source, payload.name);
+                            println!("[DeepLink] Parsed successfully: {} → {}", payload.source, payload.name);
                             if let Some(window) = dl_handle.get_webview_window("main") {
                                 let _ = window.show();
                                 let _ = window.set_focus();
                             }
                             if let Err(e) = dl_handle.emit("deep-link://import-pending", &payload) {
-                                eprintln!("[DeepLink] emit 失败: {}", e);
+                                eprintln!("[DeepLink] Emit failed: {}", e);
                             }
                         }
                         Err(e) => {
-                            eprintln!("[DeepLink] 解析失败 ({}): {}", url_str, e);
+                            eprintln!("[DeepLink] Parse failed ({}): {}", url_str, e);
                         }
                     }
                 }
             });
             // 初始化系统托盘
             if let Err(e) = tray::init(app.handle()) {
-                eprintln!("初始化托盘失败: {:?}", e);
+                eprintln!("Could not initialize tray: {:?}", e);
             }
             if let Err(e) = tray::show_quota_overlay(app.handle()) {
                 eprintln!("[Quota] Floating widget unavailable: {e}");
@@ -6365,7 +6655,7 @@ pub fn run() {
                 .unwrap_or(0);
             if reconciled > 0 {
                 println!(
-                    "[Startup] 回填 {} 个明确 refresh token 失效账号为需重新登录",
+                    "[Startup] Marked {} accounts with invalid refresh tokens as requiring sign-in",
                     reconciled
                 );
                 let _ = app.handle().emit("accounts-updated", ());
@@ -6380,10 +6670,12 @@ pub fn run() {
                 let mut scheduler_handle = state.scheduler.lock().unwrap();
                 *scheduler_handle = Some(handle);
             } else {
-                println!("[Scheduler] 后台刷新未开启，跳过启动");
+                println!("[Scheduler] Background refresh disabled; skipping startup");
             }
 
             two_pc::start(state.store.clone(), app.handle().clone());
+            token_heal::start(state.store.clone(), app.handle().clone());
+            claude_priming::start(state.store.clone(), app.handle().clone());
 
             // 启动本地代理（仅在设置开启时）
             let (proxy_enabled, proxy_port, proxy_allow_lan) = state
@@ -6412,9 +6704,9 @@ pub fn run() {
                 );
                 let mut proxy_handle = state.proxy_handle.lock().unwrap();
                 *proxy_handle = Some(handle);
-                println!("[Proxy] 代理已随应用启动 (端口 {})", proxy_port);
+                println!("[Proxy] Proxy started with application (port {})", proxy_port);
             } else {
-                println!("[Proxy] 本地代理未开启，跳过启动");
+                println!("[Proxy] Local proxy disabled; skipping startup");
             }
 
             // 启动 Remote Mode HTTP API（仅在 mode=server 时）
@@ -6437,7 +6729,7 @@ pub fn run() {
                 ));
             if remote_mode == "server" {
                 if remote_secret.is_empty() {
-                    eprintln!("[RemoteServer] shared_secret 为空，拒绝启动（请在 UI 配置）");
+                    eprintln!("[RemoteServer] shared_secret is empty; startup refused (configure it in Settings)");
                 } else {
                     let remote_port = effective_remote_server_port(remote_port);
                     let handle = remote_server::spawn_remote_server(
@@ -6452,7 +6744,7 @@ pub fn run() {
                     *slot = Some(handle);
                 }
             } else {
-                println!("[RemoteServer] Remote Mode 未启用（mode={}）", remote_mode);
+                println!("[RemoteServer] Remote mode disabled (mode={})", remote_mode);
             }
 
             // 常驻额度循环：内部根据普通刷新开关 / client 同步 / 每账号周期保鲜自门控。
@@ -6460,7 +6752,7 @@ pub fn run() {
             let handle = start_quota_refresh(state.store.clone(), app.handle().clone());
             let mut qr = state.quota_refresh_handle.lock().unwrap();
             *qr = Some(handle);
-            println!("[QuotaRefresh] 常驻循环启动中（setup 阶段）");
+            println!("[QuotaRefresh] Starting persistent loop during setup");
             start_antigravity_catalog_refresh(state.store.clone(), app.handle().clone());
             kimi_quota::start_refresh(state.store.clone(), app.handle().clone());
 
@@ -6468,7 +6760,7 @@ pub fn run() {
             let store_for_init = state.store.clone();
             tauri::async_runtime::spawn(async move {
                 if do_one_fast_auth_sync(&store_for_init).await {
-                    println!("[FastAuthSync] 启动时同步完成");
+                    println!("[FastAuthSync] Startup sync completed");
                 }
             });
 
@@ -6496,7 +6788,7 @@ pub fn run() {
                 let url = match remote_client::resolve_base_url(&primary, &fallback).await {
                     Ok(u) => u,
                     Err(e) => {
-                        eprintln!("[RelayPushOnStart] Server 不可达，跳过: {}", e);
+                        eprintln!("[RelayPushOnStart] Server unreachable; skipping: {}", e);
                         return;
                     }
                 };
@@ -6513,7 +6805,7 @@ pub fn run() {
                     return;
                 }
                 println!(
-                    "[RelayPushOnStart] 把 {} 个本地 Relay 账号 upsert 到 Server",
+                    "[RelayPushOnStart] Upserting {} local Relay accounts to server",
                     relays.len()
                 );
                 for acc in relays {
@@ -6523,7 +6815,7 @@ pub fn run() {
                             acc.name, o.id, o.upserted
                         ),
                         Err(e) => {
-                            eprintln!("[RelayPushOnStart] {} 失败: {}", acc.name, e)
+                            eprintln!("[RelayPushOnStart] {} failed: {}", acc.name, e)
                         }
                     }
                 }
@@ -6544,8 +6836,8 @@ pub fn run() {
                     && s.settings.remote_server_url_fallback.trim().is_empty()
                 {
                     eprintln!(
-                        "[Config] ⚠️ client 模式但 remote_server_url 为空 —— Server 不可达，本机将退回直连本地账号。\n\
-                         去 设置 → 远程模式 填上 Server 地址（比如 http://192.168.2.14:18081）。"
+                        "[Config] ⚠️ Client mode has no remote_server_url. The server is unreachable; local accounts will be used directly.\n\
+                         Set the server address in Settings > Remote Mode (for example, http://192.168.2.14:18081)."
                     );
                 }
             }
@@ -6556,19 +6848,19 @@ pub fn run() {
                     start_solo_heartbeat(state.store.clone(), app.handle().clone());
                 let mut slot = state.solo_heartbeat_handle.lock().unwrap();
                 *slot = Some(handle);
-                println!("[Solo] 心跳循环启动");
+                println!("[Solo] Heartbeat loop started");
             }
 
             // 初始化 Skills SSOT + 自动导入
             if let Err(e) = skills::init_ssot() {
-                eprintln!("[Skills] SSOT 初始化失败: {}", e);
+                eprintln!("[Skills] SSOT initialization failed: {}", e);
             }
             {
                 let mut data = skills::SkillStore::load();
                 let count = skills::SkillStore::scan_existing(&mut data);
                 if count > 0 {
                     let _ = skills::SkillStore::save(&data);
-                    println!("[Skills] 自动导入 {} 个已有 skill", count);
+                    println!("[Skills] Automatically imported {} existing skills", count);
                 }
             }
 
@@ -6609,6 +6901,7 @@ pub fn run() {
             bulk_import_accounts,
             check_codex_login,
             get_quota_by_id,
+            heal_account_token,
             send_codex_invite,
             get_desktop_referral_eligibility,
             get_desktop_referral_tracking,
@@ -6633,10 +6926,22 @@ pub fn run() {
             get_settings,
             get_two_pc_status,
             claude_usage::get_claude_usage,
+            claude_usage::get_last_claude_usage,
+            claude_auth::start_claude_login,
+            claude_accounts::get_claude_accounts,
+            claude_t3::get_claude_t3_status,
+            t3_broker::get_t3_broker_status,
+            claude_accounts::get_claude_handoff_settings,
+            claude_accounts::set_claude_handoff_enabled,
             update_settings,
             disable_switcher_routing,
             get_proxy_status,
             toggle_quota_overlay,
+            dock_quota_overlay,
+            get_next_account_options,
+            get_priming_monitor,
+            set_next_account_override,
+            resize_quota_overlay,
             kill_codex_processes,
             set_proxy_env,
             get_token_stats,
@@ -6790,6 +7095,38 @@ mod tests {
     fn quota_refresh_never_allows_local_token_refresh() {
         assert!(!allow_local_refresh_for_quota(true));
         assert!(!allow_local_refresh_for_quota(false));
+    }
+
+    #[test]
+    fn idle_window_prime_due_detects_rolling_unstarted_window_with_cooldown() {
+        let now = Utc::now();
+        let ts = now.timestamp();
+        let five = 5 * 3600;
+        let mut account = test_account("idle", "workspace-1", "rt-1");
+        account.kind = account::AccountKind::ChatgptOauth;
+        account.window_priming.five_hour_enabled = true;
+
+        let due = idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts);
+        assert_eq!(due.five_hour_reset_at, Some(ts + five));
+        // Started window: fixed reset_at earlier than now + 5h.
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + 4 * 3600), Some(five), ts).any());
+        // Already consumed.
+        assert!(!idle_window_prime_due(&account, 99, Some(ts + five), Some(five), ts).any());
+        // Missing reset_at / window length.
+        assert!(!idle_window_prime_due(&account, 100, None, Some(five), ts).any());
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), None, ts).any());
+        // Weekly-mode accounts are not handled here.
+        account.window_priming.weekly_enabled = true;
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        account.window_priming.weekly_enabled = false;
+        // Cooldown.
+        account.window_priming.last_attempt_at = Some(now - chrono::Duration::minutes(10));
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        account.window_priming.last_attempt_at = Some(now - chrono::Duration::minutes(40));
+        assert!(idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
+        // Disabled.
+        account.window_priming.five_hour_enabled = false;
+        assert!(!idle_window_prime_due(&account, 100, Some(ts + five), Some(five), ts).any());
     }
 
     #[test]
@@ -7171,6 +7508,25 @@ mod tests {
             store.accounts.insert(a.id.clone(), a);
         }
         store
+    }
+
+    #[test]
+    fn next_account_override_uses_shared_ranking_and_rejects_depleted() {
+        let now = Utc::now();
+        let mut store = store_with(vec![
+            ("urgent", drain_quota(now, 60.0, 3600, 60.0, 86400, 0)),
+            ("chosen", drain_quota(now, 90.0, 3600, 90.0, 5 * 86400, 0)),
+            ("empty", drain_quota(now, 0.0, 3600, 50.0, 86400, 0)),
+        ]);
+        assert!(override_is_eligible(&store, "chosen"));
+        assert!(!override_is_eligible(&store, "empty"));
+        assert!(!override_is_eligible(&store, "missing"));
+        store.settings.next_account_override = Some("chosen".into());
+        assert_eq!(score_candidate_accounts(&store)[0].0, "chosen");
+        store.accounts.get_mut("chosen").unwrap().is_logged_out = true;
+        assert_eq!(score_candidate_accounts(&store)[0].0, "urgent");
+        store.settings.next_account_override = Some("empty".into());
+        assert_eq!(score_candidate_accounts(&store)[0].0, "urgent");
     }
 
     #[test]

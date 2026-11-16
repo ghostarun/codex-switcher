@@ -1,0 +1,178 @@
+/* Account editor dialogs (expiry, widget ID, window priming, MiMo cookie), shared by card and table views. */
+.account-expiry-modal {
+    width: min(420px, calc(100vw - 32px));
+    padding: 0;
+    overflow: hidden;
+}
+
+.account-expiry-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding: 20px 22px 14px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.account-expiry-modal-header h2 {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 18px;
+}
+
+.account-expiry-modal-header p {
+    margin: 5px 0 0;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.account-expiry-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 18px 22px;
+}
+
+.account-expiry-modal-body label {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.account-expiry-modal-body input[type='date'],
+.account-expiry-modal-body input[type='number'],
+.account-expiry-modal-body select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    color: var(--text-primary);
+    color-scheme: dark;
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    outline: none;
+}
+
+.account-expiry-modal-body input[type='date']:focus,
+.account-expiry-modal-body input[type='number']:focus,
+.account-expiry-modal-body select:focus {
+    border-color: rgba(56, 189, 248, 0.7);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+
+.account-expiry-help,
+.account-expiry-error {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+.account-expiry-help {
+    color: var(--text-muted);
+}
+
+.account-expiry-error {
+    color: #f87171;
+}
+
+.account-expiry-modal-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 22px 20px;
+}
+
+.account-expiry-modal-actions-right {
+    display: flex;
+    gap: 8px;
+}
+
+.account-expiry-modal-actions .primary-btn,
+.account-expiry-modal-actions .secondary-btn {
+    padding: 8px 14px;
+    font: inherit;
+    font-size: 12px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+.account-expiry-modal-actions .primary-btn {
+    color: #fff;
+    background: #2563eb;
+    border: 1px solid #3b82f6;
+}
+
+.account-expiry-modal-actions .secondary-btn {
+    color: var(--text-secondary);
+    background: var(--input-bg);
+    border: 1px solid var(--border-color);
+}
+
+.account-expiry-modal-actions button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.window-prime-options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.window-prime-option {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    cursor: pointer;
+}
+
+.window-prime-option:hover {
+    border-color: rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.06);
+}
+
+.window-prime-option input {
+    width: 18px;
+    height: 18px;
+    accent-color: #38bdf8;
+}
+
+.window-prime-option span {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.window-prime-option strong {
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.window-prime-option small {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.window-prime-status {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.window-prime-status .ok {
+    color: var(--success-color, #3fb950);
+}
+
+.window-prime-status .err {
+    color: #f0883e;
+    word-break: break-word;
+}

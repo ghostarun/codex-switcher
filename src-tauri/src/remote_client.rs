@@ -61,7 +61,7 @@ async fn probe(url: &str) -> bool {
         .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
         .build()
     else {
-        eprintln!("[remote_client] probe: client builder 失败 url={}", url);
+        eprintln!("[remote_client] probe: client builder failed url={}", url);
         return false;
     };
     let probe_url = format!("{}/health", trim_url(url));

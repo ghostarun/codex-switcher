@@ -1,7 +1,6 @@
 use std::{
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering},
         OnceLock,
     },
     thread,
@@ -15,7 +14,6 @@ use tauri::{
     AppHandle, Manager,
 };
 
-static QUOTA_OVERLAY_ENABLED: AtomicBool = AtomicBool::new(true);
 static QUOTA_FOCUS_MONITOR: OnceLock<()> = OnceLock::new();
 static TRAY_QUOTA_SUMMARY: OnceLock<tauri::menu::MenuItem<tauri::Wry>> = OnceLock::new();
 
@@ -161,7 +159,6 @@ pub fn init(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn show_quota_overlay(app: &AppHandle) -> Result<(), String> {
-    QUOTA_OVERLAY_ENABLED.store(true, Ordering::Relaxed);
     if app.get_webview_window("quota-overlay").is_none() {
         let mut builder = WebviewWindowBuilder::new(
             app,
@@ -170,9 +167,7 @@ pub fn show_quota_overlay(app: &AppHandle) -> Result<(), String> {
         )
         .title("Codex Quota")
         .inner_size(174.0, 60.0)
-        .min_inner_size(174.0, 60.0)
-        .max_inner_size(174.0, 60.0)
-        .resizable(true)
+        .resizable(false)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -194,12 +189,16 @@ pub fn show_quota_overlay(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn toggle_quota_overlay(app: &AppHandle) -> Result<bool, String> {
-    let enabled = !QUOTA_OVERLAY_ENABLED.fetch_xor(true, Ordering::Relaxed);
-    if enabled {
-        show_quota_overlay(app)?;
-    } else if let Some(window) = app.get_webview_window("quota-overlay") {
-        window.hide().map_err(|e| e.to_string())?;
-    }
+    let state = app.state::<crate::AppState>();
+    let enabled = {
+        let mut store = state.store.lock().map_err(|e| e.to_string())?;
+        store.settings.widget.enabled = !store.settings.widget.enabled;
+        let enabled = store.settings.widget.enabled;
+        store.save()?;
+        enabled
+    };
+    use tauri::Emitter;
+    let _ = app.emit("settings-updated", ());
     Ok(enabled)
 }
 
@@ -208,17 +207,47 @@ fn monitor_quota_overlay_focus(app: &AppHandle) {
         let app = app.clone();
         thread::spawn(move || {
             let mut last_visibility = None;
+            let mut last_top = None;
+            // The window manager forgets a hidden window's place, so remember where the user left it.
+            let position_file = dirs::home_dir().map(|h| h.join(".codex-switcher/widget-position.json"));
+            let mut remembered: Option<tauri::PhysicalPosition<i32>> = position_file.as_ref()
+                .and_then(|f| std::fs::read(f).ok())
+                .and_then(|raw| serde_json::from_slice::<(i32, i32)>(&raw).ok())
+                .map(|(x, y)| tauri::PhysicalPosition::new(x, y));
             loop {
-                let show = QUOTA_OVERLAY_ENABLED.load(Ordering::Relaxed) && codex_window_focused();
-                if last_visibility != Some(show) {
-                    if let Some(window) = app.get_webview_window("quota-overlay") {
-                        if show {
-                            let _ = window.show();
-                        } else {
-                            let _ = window.hide();
+                let settings = app.state::<crate::AppState>().store.lock()
+                    .map(|s| s.settings.widget.clone()).unwrap_or_default();
+                let show = settings.enabled && (settings.visibility == "always"
+                    || app_window_focused(&settings.visibility));
+                if let Some(window) = app.get_webview_window("quota-overlay") {
+                    if last_top != Some(settings.always_on_top) {
+                        let _ = window.set_always_on_top(settings.always_on_top);
+                        last_top = Some(settings.always_on_top);
+                    }
+                    if last_visibility == Some(true) {
+                        if let Ok(position) = window.outer_position() {
+                            if remembered != Some(position) {
+                                remembered = Some(position);
+                                if let Some(file) = position_file.as_ref().filter(|_| !crate::WIDGET_DOCKED.load(std::sync::atomic::Ordering::Relaxed)) {
+                                    let _ = std::fs::write(file, serde_json::to_vec(&(position.x, position.y)).unwrap_or_default());
+                                }
+                            }
                         }
                     }
-                    last_visibility = Some(show);
+                    if last_visibility != Some(show) {
+                        if show {
+                            let _ = window.show();
+                            if let Some(position) = remembered {
+                                let _ = window.set_position(position);
+                                let (window, delayed) = (window.clone(), position);
+                                thread::spawn(move || {
+                                    thread::sleep(Duration::from_millis(150));
+                                    let _ = window.set_position(delayed);
+                                });
+                            }
+                        } else { let _ = window.hide(); }
+                        last_visibility = Some(show);
+                    }
                 }
                 thread::sleep(Duration::from_millis(700));
             }
@@ -226,32 +255,45 @@ fn monitor_quota_overlay_focus(app: &AppHandle) {
     });
 }
 
+fn matches_widget_app(class: &str, mode: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    // Keep the draggable widget visible when it temporarily owns focus.
+    if class.contains("codex quota") { return true; }
+    let t3 = class.contains("t3-code") || class.contains("t3 code") || class.contains("t3code");
+    let codex = (class.contains("codex") && !class.contains("switcher")) || class.contains("chatgpt");
+    match mode { "t3" => t3, "codex" => codex, "either" => t3 || codex, _ => false }
+}
+
 #[cfg(target_os = "linux")]
-fn codex_window_focused() -> bool {
-    let Ok(active) = Command::new("xprop")
-        .args(["-root", "_NET_ACTIVE_WINDOW"])
-        .output()
-    else {
-        return false;
-    };
+fn app_window_focused(mode: &str) -> bool {
+    let Ok(active) = Command::new("xprop").args(["-root", "_NET_ACTIVE_WINDOW"]).output() else { return false; };
     let active = String::from_utf8_lossy(&active.stdout);
-    let Some(id) = active
-        .split('#')
-        .nth(1)
-        .and_then(|s| s.split_whitespace().next())
-    else {
-        return false;
-    };
-    let Ok(class) = Command::new("xprop").args(["-id", id, "WM_CLASS"]).output() else {
-        return false;
-    };
-    let class = String::from_utf8_lossy(&class.stdout).to_ascii_lowercase();
-    class.contains("codex") || class.contains("chatgpt")
+    let Some(id) = active.split('#').nth(1).and_then(|s| s.split_whitespace().next()) else { return false; };
+    let Ok(class) = Command::new("xprop").args(["-id", id, "WM_CLASS"]).output() else { return false; };
+    if matches_widget_app(&String::from_utf8_lossy(&class.stdout), mode) { return true; }
+    // Overlay shares the Switcher's WM_CLASS; identify its own window title only.
+    let Ok(name) = Command::new("xprop").args(["-id", id, "_NET_WM_NAME"]).output() else { return false; };
+    String::from_utf8_lossy(&name.stdout).contains("Codex Quota")
 }
 
 #[cfg(not(target_os = "linux"))]
-fn codex_window_focused() -> bool {
-    false
+fn app_window_focused(_mode: &str) -> bool { false }
+
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+    #[test]
+    fn widget_matches_t3_without_matching_switcher() {
+        assert!(matches_widget_app("WM_CLASS = \"t3-code\", \"T3 Code\"", "t3"));
+        assert!(!matches_widget_app("codex-switcher", "codex"));
+        assert!(!matches_widget_app("firefox", "either"));
+        assert!(matches_widget_app("Codex", "either"));
+        assert!(!matches_widget_app("Codex", "t3"));
+        assert!(crate::account::WidgetSettings::default().validate().is_ok());
+        let mut settings = crate::account::WidgetSettings::default();
+        settings.scale = f64::NAN;
+        assert!(settings.validate().is_err());
+    }
 }
 
 /// 显示/隐藏 tray popup 窗口

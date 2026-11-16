@@ -52,7 +52,7 @@ pub fn reload_ide(name: &str, use_window_reload: bool) -> Result<(), String> {
 
     if let Ok(o) = output {
         if o.status.success() {
-            println!("已杀死所有 codex 进程");
+            println!("Stopped all Codex processes");
         }
     }
 

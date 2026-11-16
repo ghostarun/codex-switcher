@@ -163,7 +163,7 @@ pub fn init_ssot() -> Result<(), String> {
 
         // 如果 ~/.codex/skills/ 是真实目录（有内容），迁移过来
         if codex_skills.exists() && codex_skills.is_dir() && !codex_skills.is_symlink() {
-            println!("[Skills] 迁移 ~/.codex/skills/ → SSOT...");
+            println!("[Skills] Migrating ~/.codex/skills/ → SSOT...");
             let entries: Vec<_> = std::fs::read_dir(&codex_skills)
                 .map_err(|e| format!("Failed to read directory: {}", e))?
                 .flatten()
@@ -182,7 +182,7 @@ pub fn init_ssot() -> Result<(), String> {
                     let _ = std::fs::remove_dir_all(&src);
                 }
             }
-            println!("[Skills] 迁移完成");
+            println!("[Skills] Migration completed");
 
             // 删除原目录
             let _ = std::fs::remove_dir_all(&codex_skills);
@@ -238,7 +238,7 @@ fn migrate_legacy_antigravity_skills(ssot: &std::path::Path) -> Result<(), Strin
         {
             std::fs::remove_file(&legacy)
                 .map_err(|e| format!("Failed to remove the old Antigravity skills link: {}", e))?;
-            println!("[Skills] 已移除旧 Antigravity skills 链接");
+            println!("[Skills] Removed old Antigravity skills link");
         }
         return Ok(());
     }
@@ -247,7 +247,7 @@ fn migrate_legacy_antigravity_skills(ssot: &std::path::Path) -> Result<(), Strin
         migrate_existing_app_skills_to_ssot("antigravity-legacy", &legacy, ssot)?;
         std::fs::remove_dir_all(&legacy)
             .map_err(|e| format!("Failed to remove the old Antigravity skills directory: {}", e))?;
-        println!("[Skills] 已迁移旧 Antigravity skills 目录");
+        println!("[Skills] Migrated old Antigravity skills directory");
     }
 
     Ok(())
@@ -371,7 +371,7 @@ fn sync_antigravity_skills_dir(ssot: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to generate the Antigravity skills manifest: {}", e))?;
     std::fs::write(&manifest, content)
         .map_err(|e| format!("Failed to write the Antigravity skills manifest: {}", e))?;
-    println!("[Skills] Antigravity 已镜像 {} 个 skill", names.len());
+    println!("[Skills] Mirrored {} skills to Antigravity", names.len());
     Ok(())
 }
 
@@ -446,7 +446,7 @@ fn link_app_to_ssot(app: &str) -> Result<(), String> {
                 let _ = std::fs::remove_dir_all(&target);
             } else {
                 // 非空真实目录 → 不覆盖，用户可能有独立内容
-                println!("[Skills] {} skills 目录非空且不是 symlink，跳过", app);
+                println!("[Skills] {} skills directory is nonempty and not a symlink; skipping", app);
                 return Ok(());
             }
         }
@@ -484,7 +484,7 @@ fn link_app_to_ssot(app: &str) -> Result<(), String> {
             }
             _ => {
                 // junction 失败，fallback 到 copy
-                println!("[Skills] junction 失败，使用 copy 模式");
+                println!("[Skills] Junction failed; using copy mode");
                 copy_dir_recursive(&ssot, &target)?;
                 println!("[Skills] {} → SSOT (copy)", app);
             }
@@ -540,7 +540,7 @@ fn migrate_existing_app_skills_to_ssot(
         }
     }
 
-    println!("[Skills] 已迁移 {} 现有 skills 到 SSOT", app);
+    println!("[Skills] Migrated existing {} skills to SSOT", app);
     Ok(())
 }
 
@@ -642,7 +642,7 @@ impl SkillStore {
             // 移除 symlink / junction
             if target.is_symlink() {
                 let _ = std::fs::remove_file(&target);
-                println!("[Skills] 已断开 {} 的 skills 链接", app);
+                println!("[Skills] Unlinked skills for {}", app);
             } else if target.is_dir() {
                 // Windows junction 或 copy 模式
                 #[cfg(windows)]
@@ -656,7 +656,7 @@ impl SkillStore {
                 {
                     let _ = std::fs::remove_dir_all(&target);
                 }
-                println!("[Skills] 已断开 {} 的 skills 链接", app);
+                println!("[Skills] Unlinked skills for {}", app);
             }
         }
         Ok(())
@@ -710,12 +710,12 @@ impl SkillStore {
                 repo.owner, repo.name, repo.branch
             );
 
-            println!("[Skills] 扫描仓库 {}/{}...", repo.owner, repo.name);
+            println!("[Skills] Scanning repository {}/{}...", repo.owner, repo.name);
 
             let resp = match client.get(&url).send().await {
                 Ok(r) if r.status().is_success() => r,
                 _ => {
-                    eprintln!("[Skills] 下载仓库 {}/{} 失败", repo.owner, repo.name);
+                    eprintln!("[Skills] Could not download repository {}/{}", repo.owner, repo.name);
                     continue;
                 }
             };
@@ -732,7 +732,7 @@ impl SkillStore {
             let _ = std::fs::create_dir_all(&tmp);
 
             if let Err(e) = extract_zip(&bytes, &tmp) {
-                eprintln!("[Skills] 解压失败: {}", e);
+                eprintln!("[Skills] Extraction failed: {}", e);
                 continue;
             }
 

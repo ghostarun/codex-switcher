@@ -9,6 +9,7 @@ import './AddAccountModal.css';
 
 interface AddAccountModalProps {
     isOpen: boolean;
+    reloginAccount?: { id: string; name: string } | null;
     onClose: () => void;
     onAdd: (name: string, notes?: string) => Promise<void>;
     onSuccess?: () => void;  // Callback after successful add, to refresh parent list
@@ -70,7 +71,7 @@ function bytesToBase64(bytes: Uint8Array): string {
     return btoa(binary);
 }
 
-export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess }: AddAccountModalProps) {
+export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess, reloginAccount }: AddAccountModalProps) {
     const { startOAuthLogin, finalizeOAuthLogin } = useAccounts();
     const [activeTab, setActiveTab] = useState<TabType>('openai');
     const [name, setName] = useState('');
@@ -191,6 +192,10 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess }: AddAccoun
         }
     };
 
+    useEffect(() => {
+        if (isOpen && reloginAccount) setActiveTab('openai');
+    }, [isOpen, reloginAccount]);
+
     // Listen for authorization code from backend
     useEffect(() => {
         if (!isOpen) return;
@@ -199,8 +204,8 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess }: AddAccoun
             const code = event.payload;
             setOauthStatus('Authorization code received; exchanging token...');
             try {
-                await finalizeOAuthLogin(code);
-                setOauthStatus('Authorization successful! Account added.');
+                await finalizeOAuthLogin(code, reloginAccount?.id);
+                setOauthStatus(reloginAccount ? 'Account re-authenticated successfully.' : 'Authorization successful! Account saved.');
                 setLoading(false);
                 // Delay closing modal so user sees success message
                 setTimeout(() => {
@@ -217,7 +222,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess }: AddAccoun
         return () => {
             unlisten.then(f => f());
         };
-    }, [isOpen, finalizeOAuthLogin]);
+    }, [isOpen, finalizeOAuthLogin, reloginAccount]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -438,12 +443,12 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess }: AddAccoun
             >
                 <div className="modal-header">
                     <div className="header-top">
-                        <h2>Add Account</h2>
+                        <h2>{reloginAccount ? `Re-login: ${reloginAccount.name}` : 'Add Account'}</h2>
                         <button className="close-btn" onClick={handleClose}>
                             ×
                         </button>
                     </div>
-                    <div className="modal-tabs">
+                    <div className="modal-tabs" style={reloginAccount ? { display: 'none' } : undefined}>
                         <button
                             className={`tab-item ${activeTab === 'openai' ? 'active' : ''}`}
                             onClick={() => !loading && setActiveTab('openai')}

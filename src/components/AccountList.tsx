@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Zap, RefreshCw, ArrowLeftRight, Trash2, Clock, UploadCloud, Plus, Gauge, UserPlus } from 'lucide-react';
+import { RefreshCw, ArrowLeftRight, Trash2, Clock, UploadCloud } from 'lucide-react';
 import { Account, AppSettings, LunaReserveWindow, RelayUsageCache, SparkWindows, effectiveKind } from '../hooks/useAccounts';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -15,23 +15,6 @@ const KIND_BADGE: Record<ReturnType<typeof effectiveKind>, { label: string; clas
     relay: { label: 'Relay', className: 'badge kind-relay' },
     antigravity_oauth: { label: 'Google', className: 'badge kind-antigravity' },
 };
-
-const WIDGET_EMOJIS = [
-    { value: '📱', label: '📱 Phone' },
-    { value: '⭐', label: '⭐ Star' },
-    { value: '⚡', label: '⚡ Bolt' },
-    { value: '🌙', label: '🌙 Moon' },
-    { value: '🔥', label: '🔥 Fire' },
-    { value: '🚀', label: '🚀 Rocket' },
-    { value: '🧠', label: '🧠 Brain' },
-    { value: '💎', label: '💎 Diamond' },
-    { value: '🟢', label: '🟢 Green' },
-    { value: '🔵', label: '🔵 Blue' },
-    { value: '🟣', label: '🟣 Purple' },
-    { value: '🟠', label: '🟠 Orange' },
-    { value: '🌸', label: '🌸 Flower' },
-    { value: '🐼', label: '🐼 Panda' },
-];
 
 /** Relay row badge: `relay_category` is authoritative; falls back to generic "Relay". */
 function relayCategoryBadge(account: Account): { label: string; className: string } {
@@ -67,94 +50,11 @@ function antigravityQuotaUpdatedAt(account: Account): string | undefined {
         .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 }
 import { useShortCountdown } from '../hooks/useCountdown';
+import './AccountBadges.css';
 import './AccountList.css';
 import { ConfirmModal } from './ConfirmModal';
-
-/** Format Unix expiry seconds as local short time e.g. "07-18 00:34" */
-function fmtExpiry(ts?: number | null): string {
-    if (!ts || ts <= 0) return 'Unknown';
-    return new Date(ts * 1000).toLocaleString(undefined, {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    });
-}
-
-/** Days until expiry (floor; 0 if expired; null if none) */
-function daysLeft(ts?: number | null): number | null {
-    if (!ts || ts <= 0) return null;
-    return Math.max(0, Math.floor((ts - Math.floor(Date.now() / 1000)) / 86400));
-}
-
-type AccountExpiryInfo = {
-    text: string;
-    badge: string | null;
-    tone: 'unset' | 'normal' | 'soon' | 'expired';
-    title: string;
-};
-
-/** Manual expiry uses local calendar day; expiry day shows as "expires today". */
-function accountExpiryInfo(value?: string | null): AccountExpiryInfo {
-    if (!value) {
-        return { text: 'Not set', badge: null, tone: 'unset', title: 'Click to set account expiry date' };
-    }
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-    if (!match) {
-        return { text: value, badge: 'Invalid date', tone: 'expired', title: 'Bad date format — click to fix' };
-    }
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    const parsed = new Date(Date.UTC(year, month - 1, day));
-    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
-        return { text: value, badge: 'Invalid date', tone: 'expired', title: 'Bad date value — click to fix' };
-    }
-    const now = new Date();
-    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    const expiryUtc = parsed.getTime();
-    const remainingDays = Math.round((expiryUtc - todayUtc) / 86_400_000);
-
-    if (remainingDays < 0) {
-        return { text: `${value} · expired`, badge: 'Account expired', tone: 'expired', title: `Expired on ${value} — click to edit` };
-    }
-    if (remainingDays === 0) {
-        return { text: `${value} · today`, badge: 'Expires today', tone: 'soon', title: 'Expires today — click to edit' };
-    }
-    if (remainingDays <= 7) {
-        return { text: `${value} · ${remainingDays}d`, badge: `${remainingDays}d left`, tone: 'soon', title: `${remainingDays} day(s) left — click to edit` };
-    }
-    return { text: value, badge: null, tone: 'normal', title: `Expiry ${value} — click to edit` };
-}
-
-function primingWindowKind(account: Account): 'five_hour' | 'weekly' {
-    const seconds = account.cached_quota?.primary_window_seconds;
-    if (typeof seconds === 'number' && seconds > 0) {
-        return seconds >= 24 * 60 * 60 ? 'weekly' : 'five_hour';
-    }
-    const primaryLabel = account.cached_quota?.five_hour_label ?? '';
-    if (/周|weekly|7\s*d/i.test(primaryLabel)) {
-        return 'weekly';
-    }
-    return 'five_hour';
-}
-
-
-interface ResetCreditResult {
-    ok: boolean;
-    status_code: number;
-    code: string;
-    windows_reset: number;
-    message: string;
-    consumed_credit_id?: string | null;
-    upstream_raw: string;
-}
-
-// Manual reset credit from GET wham/rate-limit-reset-credits
-interface ResetCreditItem {
-    id: string;
-    expires_at?: number | null; // Unix seconds
-    granted_at?: number | null;
-    title: string;
-    source: string;
-}
+import { ResetCreditsModal, humanizeRefreshError } from './ResetCreditsModal';
+import { ExpiryEditor, MimoCookieEditor, PrimingEditor, WidgetIdentityEditor, accountExpiryInfo, primingWindowKind } from './AccountEditors';
 
 interface UsageData {
     five_hour_left: number;
@@ -183,6 +83,7 @@ interface AccountListProps {
     onUpdateAccount: (id: string, name?: string, notes?: string, accountExpiresAt?: string) => Promise<void>;
     onUpdateSettings: (settings: AppSettings) => void | Promise<void>;
     onRefreshComplete?: () => void | Promise<void>;
+    onRelogin?: (account: Account) => void;
     onAddAccount?: () => void;
     onAddRelay?: () => void;
     onRefreshUsage?: () => void;
@@ -194,13 +95,9 @@ export function AccountList({
     currentId,
     settings,
     onSwitch,
-    onAddAccount,
-    onAddRelay,
-    onRefreshUsage,
-    usageLoading,
+    onRelogin,
     onDelete,
     onUpdateAccount,
-    onUpdateSettings,
     onRefreshComplete,
 }: AccountListProps) {
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -208,8 +105,6 @@ export function AccountList({
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [switchingIds, setSwitchingIds] = useState<Set<string>>(new Set());
     const [usageMap, setUsageMap] = useState<Record<string, UsageData>>({});
-    const [desktopUsage, setDesktopUsage] = useState<{ account_id: string; timestamp: string } | null>(null);
-    const [desktopProxyConfigured, setDesktopProxyConfigured] = useState(false);
     const [isRefreshingAll, setIsRefreshingAll] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [filter, setFilter] = useState<FilterType>('all');
@@ -220,135 +115,14 @@ export function AccountList({
     const [pushToast, setPushToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     // Relay balance cache (separate from ChatGPT usage)
     const [relayUsageMap, setRelayUsageMap] = useState<Record<string, RelayUsageCache>>({});
-    const [cookieEditor, setCookieEditor] = useState<{ id: string; name: string; value: string } | null>(null);
-    const [savingCookie, setSavingCookie] = useState(false);
     // Codex invite modal
     const [inviteModal, setInviteModal] = useState<{ id: string; name: string } | null>(null);
     // Launch Codex Desktop (ChatGPT) — uses ~/.codex / phone-anchor identity
-    const [launchingIds, setLaunchingIds] = useState<Set<string>>(new Set());
     // Manual reset: badge opens modal with credits (expiry), then consume
-    const [resetModal, setResetModal] = useState<{ id: string; name: string; credits: number | null } | null>(null);
-    const resetQueryVersion = useRef(0);
-    const [resetting, setResetting] = useState(false);
-    const [resetList, setResetList] = useState<ResetCreditItem[] | null>(null);
-    const [resetListLoading, setResetListLoading] = useState(false);
-    const [resetListError, setResetListError] = useState<string | null>(null);
-    // Monthly account expiry: manual; separate from OAuth expires_at.
-    const [expiryEditor, setExpiryEditor] = useState<{ id: string; name: string; value: string } | null>(null);
-    const [savingExpiry, setSavingExpiry] = useState(false);
-    const [expiryError, setExpiryError] = useState<string | null>(null);
-    const [widgetIdentityEditor, setWidgetIdentityEditor] = useState<{ id: string; name: string; number: string; emoji: string } | null>(null);
-    const [savingWidgetIdentity, setSavingWidgetIdentity] = useState(false);
-    const [widgetIdentityError, setWidgetIdentityError] = useState<string | null>(null);
-    // Window priming: after reset_at, one minimal Codex request per account.
-    const [primeEditor, setPrimeEditor] = useState<{
-        id: string;
-        name: string;
-        fiveHour: boolean;
-        weekly: boolean;
-        mode: 'five_hour' | 'weekly';
-        lastAttempt?: string | null;
-        lastSuccess?: string | null;
-        lastError?: string | null;
-    } | null>(null);
-    const [savingPrime, setSavingPrime] = useState(false);
-    const [primeError, setPrimeError] = useState<string | null>(null);
-
-    const autoReload = settings.auto_reload_ide;
-    useEffect(() => {
-        let mounted = true;
-        const check = async () => {
-            try {
-                const history = await invoke<{ account_id: string; timestamp: string; codex_desktop?: boolean }[]>('get_token_history', { days: 1 });
-                if (mounted) setDesktopUsage(history.filter(e => e.codex_desktop && e.account_id).slice(-1)[0] ?? null);
-                const status = await invoke<{ desktop_proxy_configured: boolean }>('get_proxy_status');
-                if (mounted) setDesktopProxyConfigured(status.desktop_proxy_configured);
-            } catch {
-                if (mounted) setDesktopUsage(null);
-            }
-        };
-        void check();
-        const timer = window.setInterval(check, 5000);
-        return () => { mounted = false; window.clearInterval(timer); };
-    }, []);
-    const lastDesktopAccount = accounts.find(a => a.id === desktopUsage?.account_id);
-    const recentDesktopUsage = desktopUsage && Date.now() - Date.parse(desktopUsage.timestamp) < 10 * 60_000;
-    const selectedSince = accounts.find(a => a.id === currentId)?.last_used;
-    const verifiedAfterSwitch = recentDesktopUsage && (!selectedSince || Date.parse(desktopUsage.timestamp) >= Date.parse(selectedSince));
-    const setAutoReload = (val: boolean) => onUpdateSettings({ ...settings, auto_reload_ide: val });
-
-    const saveAccountExpiry = async () => {
-        if (!expiryEditor || savingExpiry) return;
-        setSavingExpiry(true);
-        setExpiryError(null);
-        try {
-            await onUpdateAccount(expiryEditor.id, undefined, undefined, expiryEditor.value);
-            if (settings.remote_mode === 'client' || settings.remote_mode === 'solo') {
-                try {
-                    await invoke('remote_push_account', { id: expiryEditor.id });
-                } catch (err) {
-                    throw new Error(`Saved locally but Server sync failed: ${String(err)}`);
-                }
-            }
-            onRefreshComplete?.();
-            setExpiryEditor(null);
-        } catch (err) {
-            setExpiryError(String(err));
-        } finally {
-            setSavingExpiry(false);
-        }
-    };
-
-    const saveWidgetIdentity = async () => {
-        if (!widgetIdentityEditor || savingWidgetIdentity) return;
-        const rawNumber = widgetIdentityEditor.number.trim();
-        const number = rawNumber ? Number(rawNumber) : null;
-        if (number !== null && (!Number.isInteger(number) || number < 1 || number > 9999)) {
-            setWidgetIdentityError('Enter a whole number from 1 to 9999, or leave it blank.');
-            return;
-        }
-        setSavingWidgetIdentity(true);
-        setWidgetIdentityError(null);
-        try {
-            await invoke('set_quota_widget_identity', {
-                id: widgetIdentityEditor.id,
-                number,
-                emoji: widgetIdentityEditor.emoji || null,
-            });
-            await onRefreshComplete?.();
-            setWidgetIdentityEditor(null);
-        } catch (err) {
-            setWidgetIdentityError(String(err));
-        } finally {
-            setSavingWidgetIdentity(false);
-        }
-    };
-
-    const saveWindowPriming = async () => {
-        if (!primeEditor || savingPrime) return;
-        setSavingPrime(true);
-        setPrimeError(null);
-        try {
-            await invoke('set_account_window_priming', {
-                id: primeEditor.id,
-                fiveHourEnabled: primeEditor.fiveHour,
-                weeklyEnabled: primeEditor.weekly,
-            });
-            if (settings.remote_mode === 'client' || settings.remote_mode === 'solo') {
-                try {
-                    await invoke('remote_push_account', { id: primeEditor.id });
-                } catch (err) {
-                    throw new Error(`Saved locally but Server sync failed: ${String(err)}`);
-                }
-            }
-            onRefreshComplete?.();
-            setPrimeEditor(null);
-        } catch (err) {
-            setPrimeError(String(err));
-        } finally {
-            setSavingPrime(false);
-        }
-    };
+    const [resetModal, setResetModal] = useState<{ id: string; name: string } | null>(null);
+    // Per-account editor dialogs (shared with the card view)
+    const [editor, setEditor] = useState<{ kind: 'expiry' | 'widget' | 'priming' | 'cookie'; id: string } | null>(null);
+    const editorAccount = editor ? accounts.find(a => a.id === editor.id) : undefined;
 
     const handleCopy = (id: string, text: string) => {
         navigator.clipboard.writeText(text).then(() => {
@@ -357,86 +131,8 @@ export function AccountList({
         });
     };
 
-    const handleLaunchCodex = async (id: string, name: string) => {
-        if (launchingIds.has(id)) return;
-        setLaunchingIds(prev => new Set(prev).add(id));
-        try {
-            const msg = await invoke<string>('open_codex_terminal', { id });
-            setPushToast({ type: 'success', text: msg || `${name} Codex Desktop opened` });
-        } catch (e) {
-            setPushToast({ type: 'error', text: `${name} launch failed: ${String(e)}` });
-        } finally {
-            setLaunchingIds(prev => { const n = new Set(prev); n.delete(id); return n; });
-            setTimeout(() => setPushToast(null), 4000);
-        }
-    };
-
-    // Click 🔄: modal lists reset credits with expiry
-    const openResetModal = async (id: string, name: string, credits: number | null) => {
-        if (resetting) return;
-        const version = ++resetQueryVersion.current;
-        setResetModal({ id, name, credits });
-        setResetList(null);
-        setResetListError(null);
-        setResetListLoading(true);
-        try {
-            const items = await invoke<ResetCreditItem[]>('list_reset_credits', { id });
-            if (version !== resetQueryVersion.current) return;
-            setResetList(items);
-        } catch (e) {
-            if (version !== resetQueryVersion.current) return;
-            setResetListError(humanizeRefreshError(String(e)));
-        } finally {
-            if (version === resetQueryVersion.current) setResetListLoading(false);
-        }
-    };
-
-    const closeResetModal = () => {
-        if (resetting) return;
-        resetQueryVersion.current++;
-        setResetModal(null);
-        setResetList(null);
-        setResetListError(null);
-    };
-
-    // Close modal after consume (bypass resetting guard while resetting is true)
-    const closeResetModalForce = () => {
-        setResetModal(null);
-        setResetList(null);
-        setResetListError(null);
-    };
-
-    const handleConsumeReset = async () => {
-        if (!resetModal || resetting || resetListLoading || resetListError || !resetList?.length) return;
-        const { id, name } = resetModal;
-        // Track list; after success find consumed credit by id
-        const listSnapshot = resetList;
-        setResetting(true);
-        try {
-            const res = await invoke<ResetCreditResult>('consume_reset_credit', { id });
-            closeResetModalForce();
-            let text = `${name}: ${res.message}`;
-            if (res.ok && res.consumed_credit_id && listSnapshot) {
-                const burned = listSnapshot.find(c => c.id === res.consumed_credit_id);
-                if (burned?.expires_at) {
-                    text = `${name}: ${res.message} (used credit expiring ${fmtExpiry(burned.expires_at)})`;
-                }
-            }
-            setPushToast({ type: res.ok ? 'success' : 'error', text });
-            // After reset (or nothing_to_reset) refresh quota and credits
-            if (res.ok || res.code === 'nothing_to_reset') {
-                await handleRefreshOne(id);
-            }
-        } catch (e) {
-            closeResetModalForce();
-            setPushToast({ type: 'error', text: `${name} reset failed: ${humanizeRefreshError(String(e))}` });
-        } finally {
-            setResetting(false);
-            setTimeout(() => setPushToast(null), 5000);
-        }
-    };
-
-    const openInvite = (id: string, name: string) => setInviteModal({ id, name });
+    // Click 🔄: modal lists reset credits with expiry, then consumes one
+    const openResetModal = (id: string, name: string) => setResetModal({ id, name });
 
     // Initialize data
     useEffect(() => {
@@ -669,21 +365,6 @@ export function AccountList({
         finally{setSwitchingIds(prev=>{const next=new Set(prev);next.delete(id);return next;});setTimeout(()=>setPushToast(null),4000);}
     };
 
-    // Map Tauri/backend errors to readable messages.
-    const humanizeRefreshError = (raw: string): string => {
-        const s = raw.toLowerCase();
-        if (s.includes('account_banned')) return 'Account banned';
-        if (s.includes('token_invalid')) return 'Token invalid — re-login required';
-        if (s.includes('account_logged_out')) return 'Login invalid: refresh_token expired or revoked — sign in again';
-        if (s.includes('token_refresh_transient')) return 'Refresh failed: transient network/service error; account not marked invalid';
-        if (s.includes('timeout') || s.includes('timed out')) return 'Request timeout (OpenAI slow/throttled)';
-        if (s.includes('Network request failed') || s.includes('network')) return 'Network request failed — check proxy/network';
-        if (s.includes('Refresh token') || s.includes('refresh')) return 'refresh_token refresh failed';
-        if (s.includes('relay_account')) return 'For relay accounts use Relay balance refresh';
-        if (raw.length > 160) return raw.slice(0, 160) + '…';
-        return raw;
-    };
-
     // Handlers
     const handleRefreshOne = async (id: string) => {
         setRefreshingIds(prev => new Set(prev).add(id));
@@ -754,28 +435,9 @@ export function AccountList({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [accounts]);
 
-    const handleSaveUsageCookie = async () => {
-        if (!cookieEditor) return;
-        setSavingCookie(true);
-        try {
-            await invoke('update_relay_usage_cookie', {
-                id: cookieEditor.id,
-                usageCookie: cookieEditor.value.trim() || null,
-            });
-            setRelayUsageMap(prev => {
-                const next = { ...prev };
-                delete next[cookieEditor.id];
-                return next;
-            });
-            const id = cookieEditor.id;
-            setCookieEditor(null);
-            await handleRefreshOne(id);
-        } catch (e) {
-            setPushToast({ type: 'error', text: `Save MiMo Cookie failed: ${e}` });
-            setTimeout(() => setPushToast(null), 4000);
-        } finally {
-            setSavingCookie(false);
-        }
+    const afterCookieSaved = async (id: string) => {
+        setRelayUsageMap(prev => { const next = { ...prev }; delete next[id]; return next; });
+        await handleRefreshOne(id);
     };
 
     /// Relay balance display:
@@ -791,11 +453,7 @@ export function AccountList({
         const canEditCookie = isMiMoRelay;
         const openCookieEditor = () => {
             if (!canEditCookie) return;
-            setCookieEditor({
-                id: account.id,
-                name: account.name,
-                value: account.relay_usage_cookie ?? '',
-            });
+            setEditor({ kind: 'cookie', id: account.id });
         };
         const editableProps = canEditCookie
             ? {
@@ -887,7 +545,7 @@ export function AccountList({
                     <input type="text" placeholder="Search email..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
                 </div>
                 <div className="filter-group">
-                    {(['all', 'sub', 'google', 'pro', 'plus', 'team', 'free', 'relay', 'coding_plan', 'third_party'] as const).map(t => {
+                    {(['all', 'sub', 'google', 'pro', 'plus', 'team', 'free', 'relay', 'coding_plan', 'third_party'] as const).filter(t => t === 'all' || filterCounts[t] > 0).map(t => {
                         const isRelayLike = t === 'relay' || t === 'coding_plan' || t === 'third_party';
                         const isSubGroup = t === 'sub';
                         const label = t === 'all' ? 'ALL'
@@ -909,41 +567,6 @@ export function AccountList({
                     })}
                 </div>
                 <div className="toolbar-spacer" />
-                <button
-                    className={`toolbar-icon-btn ${autoReload ? 'active-reload' : ''}`}
-                    onClick={() => setAutoReload(!autoReload)}
-                    title={autoReload ? 'Disable auto reload IDE' : 'Enable auto reload IDE'}
-                >
-                    <Zap size={16} fill={autoReload ? "currentColor" : "none"} />
-                </button>
-                {onAddAccount && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-primary"
-                        onClick={onAddAccount}
-                        title="Sign in (OpenAI / Google / import)"
-                    >
-                        <Plus size={16} />
-                    </button>
-                )}
-                {onAddRelay && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-relay"
-                        onClick={onAddRelay}
-                        title="Add Relay (Coding Plan / general Responses relay)"
-                    >
-                        <Plus size={16} />
-                    </button>
-                )}
-                {onRefreshUsage && (
-                    <button
-                        className="toolbar-icon-btn toolbar-icon-btn-accent"
-                        onClick={onRefreshUsage}
-                        disabled={usageLoading}
-                        title="Refresh Codex current account quota"
-                    >
-                        <Gauge className={usageLoading ? 'spinning' : ''} size={16} />
-                    </button>
-                )}
                 <button className="btn-refresh" title="Refresh quota for listed accounts" aria-label="Refresh quota for listed accounts" disabled={isRefreshingAll} onClick={() => {
                     // Was Promise.all — N accounts hit OpenAI usage at once,
                     // one throttled account 10s+ slows whole batch tail latency.
@@ -966,13 +589,7 @@ export function AccountList({
                 </button>
             </div>
 
-            <div className="desktop-quota-indicator" role="status">
-                {!desktopProxyConfigured
-                    ? 'Codex Desktop is not configured to use the proxy. Proxy ON alone does not switch Desktop quota; use Proxy → Global proxy, then restart Desktop.'
-                    : verifiedAfterSwitch && lastDesktopAccount
-                    ? `Codex Desktop quota verified: ${lastDesktopAccount.name}${lastDesktopAccount.id === currentId ? '' : ' (differs from selected)'} · ${new Date(desktopUsage!.timestamp).toLocaleTimeString()}`
-                    : 'Codex Desktop quota unverified — send a request through the proxy to confirm the active account.'}
-            </div>
+
             <div className="account-table-scroll">
                 <div className="account-table-header">
                     <div className="col-checkbox">
@@ -1010,6 +627,11 @@ export function AccountList({
                         const isBanned = bannedIds.has(acc.id);
                         const isLoggedOut = acc.is_logged_out;
                         const isRefreshing = refreshingIds.has(acc.id);
+                        const cached = usageMap[acc.id] ?? acc.cached_quota;
+                        const effectiveLeft = (left: number, reset?: number | null) => reset && !usageMap[acc.id] && Date.parse(acc.cached_quota?.updated_at ?? '') < reset * 1000 && reset * 1000 <= Date.now() ? 100 : left;
+                        const switchUnavailable = isInvalid || isBanned || !cached
+                            || effectiveLeft(cached.five_hour_left, cached.five_hour_reset_at) <= 0
+                            || ((cached.plan_type ?? '').toLowerCase() !== 'free' && effectiveLeft(cached.weekly_left, cached.weekly_reset_at) <= 0);
                         const expiry = accountExpiryInfo(acc.account_expires_at);
                         const priming = acc.window_priming;
                         const primeMode = primingWindowKind(acc);
@@ -1074,13 +696,7 @@ export function AccountList({
                                             title="Set the number and symbol shown in the quota widget"
                                             onClick={e => {
                                                 e.stopPropagation();
-                                                setWidgetIdentityError(null);
-                                                setWidgetIdentityEditor({
-                                                    id: acc.id,
-                                                    name: acc.name,
-                                                    number: acc.widget_number?.toString() ?? '',
-                                                    emoji: acc.widget_emoji ?? '',
-                                                });
+                                                setEditor({ kind: 'widget', id: acc.id });
                                             }}
                                         >{acc.widget_emoji ? `${acc.widget_emoji} ` : ''}{acc.widget_number == null ? (acc.widget_emoji ? '' : 'ID') : `#${acc.widget_number}`}</button>
                                         {copiedId === acc.id && <span className="badge copy-success">Copied</span>}
@@ -1097,13 +713,13 @@ export function AccountList({
                                                 title="Phone anchor: disk ~/.codex/auth.json follows this account; Codex.app phone remote binds here; switching others moves proxy only, disk unchanged"
                                             >📱 Phone anchor</span>
                                         )}
-                                        {isBanned ? <span className="badge banned" title="This account was banned by OpenAI">Banned</span> : isLoggedOut ? <span className="badge logged-out" title="Login invalid — refresh_token expired, revoked, or session ended elsewhere">Re-login</span> : isInvalid && <span className="badge expired" title="This account token expired or invalid">Expired</span>}
+                                        {isBanned ? <span className="badge banned" title="This account was banned by OpenAI">Banned</span> : isLoggedOut ? <button type="button" className="badge logged-out" title="Sign in with OpenAI to renew this account" onClick={() => onRelogin?.(acc)}>Re-login</button> : isInvalid && <span className="badge expired" title="This account token expired or invalid">Expired</span>}
                                         {expiry.badge && <span className={`badge account-expiry ${expiry.tone}`} title={expiry.title}>📅 {expiry.badge}</span>}
                                         {usage?.plan_type && <span className="badge plan">{usage.plan_type.toUpperCase()}</span>}
                                         {kind === 'chatgpt_oauth' && usage?.reset_credits == null && (
                                             <button type="button" className="badge reset-credits clickable"
                                                 title="Upstream returned no reset credits — not necessarily zero. Click to query bank details."
-                                                onClick={() => openResetModal(acc.id, acc.name, null)}>
+                                                onClick={() => openResetModal(acc.id, acc.name)}>
                                                 🔄 Credits unknown
                                             </button>
                                         )}
@@ -1114,7 +730,7 @@ export function AccountList({
                                                     title={rateLimited
                                                         ? '⚡ Rate limited (quota bucket 0) — use a manual reset now for best recovery; click for details'
                                                         : 'Click to list manual reset credits (with expiry), then consume one to reset quota window'}
-                                                    onClick={() => openResetModal(acc.id, acc.name, usage.reset_credits ?? 0)}
+                                                    onClick={() => openResetModal(acc.id, acc.name)}
                                                     style={{ cursor: 'pointer' }}
                                                 >{rateLimited ? '⚡' : ''}🔄 {usage.reset_credits}</span>
                                             ) : (
@@ -1166,36 +782,18 @@ export function AccountList({
                                             className={`time-val account-expiry-value ${expiry.tone}`}
                                             title={expiry.title}
                                             onClick={() => {
-                                                setExpiryError(null);
-                                                setExpiryEditor({ id: acc.id, name: acc.name, value: acc.account_expires_at ?? '' });
+                                                setEditor({ kind: 'expiry', id: acc.id });
                                             }}
                                         >{expiry.text}</button>
                                     </div>
                                     {effectiveKind(acc) !== 'relay' && effectiveKind(acc) !== 'antigravity_oauth' && (
                                         <div className="wakeup-row">
-                                            <button
-                                                className="wakeup-btn"
-                                                onClick={() => handleLaunchCodex(acc.id, acc.name)}
-                                                disabled={launchingIds.has(acc.id)}
-                                                title='Open Codex Desktop (ChatGPT app). Uses ~/.codex — with phone anchor, the anchored account stays on disk.'
-                                            >
-                                                {launchingIds.has(acc.id) ? 'Starting…' : '🚀 Launch Desktop'}
-                                            </button>
+
                                             {effectiveKind(acc) === 'chatgpt_oauth' && (
                                                 <button
                                                     className={`wakeup-btn window-prime-btn ${primingEnabled ? 'active' : ''}`}
                                                     onClick={() => {
-                                                        setPrimeError(null);
-                                                        setPrimeEditor({
-                                                            id: acc.id,
-                                                            name: acc.name,
-                                                            mode: primeMode,
-                                                            fiveHour: primeMode === 'five_hour' ? (priming?.configured ? (priming?.five_hour_enabled ?? false) : true) : false,
-                                                            weekly: primeMode === 'weekly' ? (priming?.configured ? (priming?.weekly_enabled ?? false) : true) : false,
-                                                            lastAttempt: priming?.last_attempt_at,
-                                                            lastSuccess: priming?.last_success_at,
-                                                            lastError: priming?.last_error,
-                                                        });
+                                                        setEditor({ kind: 'priming', id: acc.id });
                                                     }}
                                                     title={priming?.last_error
                                                         ? `Window priming last error: ${priming.last_error}`
@@ -1218,7 +816,7 @@ export function AccountList({
                                         </button>
                                     )}
                                     {!isCurrent && !isModelRelay && effectiveKind(acc) !== 'antigravity_oauth' && (
-                                        <button className="action-btn switch" onClick={() => onSwitch(acc.id)} disabled={switchingIds.has(acc.id)} title="Switch"><ArrowLeftRight size={14} /></button>
+                                        <button className="action-btn switch" onClick={() => onSwitch(acc.id)} disabled={switchingIds.has(acc.id) || switchUnavailable} title={switchUnavailable ? "Account unavailable or depleted; refresh quota first" : "Switch now"}><ArrowLeftRight size={14} /></button>
                                     )}
                                     {isModelRelay && !relayCurrent.allCurrent && <button className="action-btn switch"
                                         onClick={()=>handleSwitchRelayModel(acc.id,acc.name)} disabled={switchingIds.has(acc.id)}
@@ -1232,9 +830,6 @@ export function AccountList({
                                         >
                                             <ArrowLeftRight size={14} />
                                         </button>
-                                    )}
-                                    {effectiveKind(acc) === 'chatgpt_oauth' && (usage?.plan_type ?? '').toLowerCase() !== 'free' && (
-                                        <button className="action-btn invite" onClick={() => openInvite(acc.id, acc.name)} title="ChatGPT desktop invites & rewards"><UserPlus size={14} /></button>
                                     )}
                                     <button className="action-btn delete" onClick={() => setAccountToDelete({ id: acc.id, name: acc.name })} title="Delete"><Trash2 size={14} /></button>
                                 </div>
@@ -1268,243 +863,28 @@ export function AccountList({
                 onCancel={() => setAccountToDelete(null)}
             />
 
-            {expiryEditor && (
-                <div className="modal-overlay" onClick={() => !savingExpiry && setExpiryEditor(null)}>
-                    <div className="modal-content account-expiry-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Account expiry date</h2>
-                                <p>{expiryEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setExpiryEditor(null)} disabled={savingExpiry}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body">
-                            <label htmlFor="account-expiry-date">Expiry date</label>
-                            <input
-                                id="account-expiry-date"
-                                type="date"
-                                value={expiryEditor.value}
-                                onChange={e => setExpiryEditor({ ...expiryEditor, value: e.target.value })}
-                                disabled={savingExpiry}
-                            />
-                            <p className="account-expiry-help">ChatGPT / Codex do not expose a reliable subscription expiry API — set it manually here. Does not change login token, quota reset, or auto-switch. Clear the date and save to remove.</p>
-                            {expiryError && <p className="account-expiry-error">{expiryError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <button
-                                className="secondary-btn"
-                                onClick={() => setExpiryEditor({ ...expiryEditor, value: '' })}
-                                disabled={savingExpiry || !expiryEditor.value}
-                            >Clear date</button>
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setExpiryEditor(null)} disabled={savingExpiry}>Cancel</button>
-                                <button className="primary-btn" onClick={saveAccountExpiry} disabled={savingExpiry}>
-                                    {savingExpiry ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'expiry' && (
+                <ExpiryEditor account={editorAccount} settings={settings} onUpdateAccount={onUpdateAccount}
+                    onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
             )}
-
-            {widgetIdentityEditor && (
-                <div className="modal-overlay" onClick={() => !savingWidgetIdentity && setWidgetIdentityEditor(null)}>
-                    <div className="modal-content account-expiry-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Widget account identifier</h2>
-                                <p>{widgetIdentityEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setWidgetIdentityEditor(null)} disabled={savingWidgetIdentity}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body">
-                            <label htmlFor="widget-account-number">Number ID</label>
-                            <input
-                                id="widget-account-number"
-                                type="number"
-                                min={1}
-                                max={9999}
-                                step={1}
-                                placeholder="Optional"
-                                value={widgetIdentityEditor.number}
-                                onChange={e => setWidgetIdentityEditor({ ...widgetIdentityEditor, number: e.target.value })}
-                                disabled={savingWidgetIdentity}
-                            />
-                            <label htmlFor="widget-account-emoji">Symbol / emoji</label>
-                            <select
-                                id="widget-account-emoji"
-                                value={widgetIdentityEditor.emoji}
-                                onChange={e => setWidgetIdentityEditor({ ...widgetIdentityEditor, emoji: e.target.value })}
-                                disabled={savingWidgetIdentity}
-                            >
-                                <option value="">None</option>
-                                {WIDGET_EMOJIS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                            </select>
-                            <p className="account-expiry-help">Choose Number or Emoji in Settings → Appearance. A missing identifier falls back to the shortened account name.</p>
-                            {widgetIdentityError && <p className="account-expiry-error">{widgetIdentityError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <span />
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setWidgetIdentityEditor(null)} disabled={savingWidgetIdentity}>Cancel</button>
-                                <button className="primary-btn" onClick={saveWidgetIdentity} disabled={savingWidgetIdentity}>
-                                    {savingWidgetIdentity ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'widget' && (
+                <WidgetIdentityEditor account={editorAccount} onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
             )}
-
-            {primeEditor && (
-                <div className="modal-overlay" onClick={() => !savingPrime && setPrimeEditor(null)}>
-                    <div className="modal-content account-expiry-modal window-prime-modal" onClick={e => e.stopPropagation()}>
-                        <div className="account-expiry-modal-header">
-                            <div>
-                                <h2>Window priming</h2>
-                                <p>{primeEditor.name}</p>
-                            </div>
-                            <button className="close-btn" onClick={() => setPrimeEditor(null)} disabled={savingPrime}>×</button>
-                        </div>
-                        <div className="account-expiry-modal-body window-prime-options">
-                            {primeEditor.mode === 'five_hour' ? (
-                                <label className="window-prime-option">
-                                    <input
-                                        type="checkbox"
-                                        checked={primeEditor.fiveHour}
-                                        onChange={e => setPrimeEditor({ ...primeEditor, fiveHour: e.target.checked })}
-                                        disabled={savingPrime}
-                                    />
-                                    <span><strong>API · 5-hour window</strong><small>Auto-detect from primary_window duration</small></span>
-                                </label>
-                            ) : (
-                                <label className="window-prime-option">
-                                    <input
-                                        type="checkbox"
-                                        checked={primeEditor.weekly}
-                                        onChange={e => setPrimeEditor({ ...primeEditor, weekly: e.target.checked })}
-                                        disabled={savingPrime}
-                                    />
-                                    <span><strong>API · 7-day window</strong><small>Auto-detect from primary_window duration</small></span>
-                                </label>
-                            )}
-                            <p className="account-expiry-help">By default all subscription accounts are managed using /wham/usage primary_window for 5H vs 7D (not plan name). First ambiguous 100% window gets one tiny request; then fixed reset_at schedule. Disable per account here; client/solo runs on Server only.</p>
-                            {(primeEditor.lastAttempt || primeEditor.lastSuccess || primeEditor.lastError) && (
-                                <div className="window-prime-status">
-                                    {primeEditor.lastAttempt && <span>Last attempt: {new Date(primeEditor.lastAttempt).toLocaleString()}</span>}
-                                    {primeEditor.lastSuccess && <span className="ok">Last success: {new Date(primeEditor.lastSuccess).toLocaleString()}</span>}
-                                    {primeEditor.lastError && <span className="err">Last result: {primeEditor.lastError}</span>}
-                                </div>
-                            )}
-                            {primeError && <p className="account-expiry-error">{primeError}</p>}
-                        </div>
-                        <div className="account-expiry-modal-actions">
-                            <span></span>
-                            <div className="account-expiry-modal-actions-right">
-                                <button className="secondary-btn" onClick={() => setPrimeEditor(null)} disabled={savingPrime}>Cancel</button>
-                                <button className="primary-btn" onClick={saveWindowPriming} disabled={savingPrime}>
-                                    {savingPrime ? 'Saving…' : 'Save'}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+            {editor && editorAccount && editor.kind === 'priming' && (
+                <PrimingEditor account={editorAccount} settings={settings} onClose={() => setEditor(null)} onSaved={() => onRefreshComplete?.()} />
+            )}
+            {editor && editorAccount && editor.kind === 'cookie' && (
+                <MimoCookieEditor account={editorAccount} onClose={() => setEditor(null)} onSaved={() => afterCookieSaved(editorAccount.id)} />
             )}
 
             {resetModal && (
-                <div className="modal-overlay" onClick={closeResetModal}>
-                    <div className="modal-content reset-credit-modal" onClick={e => e.stopPropagation()}>
-                        <div className="modal-header">
-                            <div className="header-top">
-                                <h2>Manual reset · {resetModal.name}</h2>
-                                <button className="close-btn" onClick={closeResetModal} disabled={resetting}>×</button>
-                            </div>
-                        </div>
-                        <div className="modal-body">
-                            {resetListLoading ? (
-                                <p className="modal-tip">Loading reset credits…</p>
-                            ) : resetListError ? (
-                                <p className="modal-tip err" role="alert">Failed to load details: {resetListError}<br />Available count unknown — not necessarily zero. Retry later.</p>
-                            ) : resetList && resetList.length > 0 ? (
-                                <>
-                                    <p className="modal-tip" style={{ marginBottom: 10 }}>
-                                        <strong>{resetList.length}</strong> credit(s), sorted by expiry (earliest first). All credits are <strong>equivalent</strong>; server picks which to consume (usually earliest expiry).
-                                    </p>
-                                    <ul className="reset-credit-list">
-                                        {resetList.map((c, i) => {
-                                            const dl = daysLeft(c.expires_at);
-                                            const urgency = dl == null ? '' : dl < 3 ? 'urgent' : dl < 7 ? 'warn' : '';
-                                            return (
-                                                <li key={c.id} className={`reset-credit-row ${urgency}`}>
-                                                    <span className="rc-mark">{i === 0 ? '▸' : ''}</span>
-                                                    <span className="rc-expiry">{fmtExpiry(c.expires_at)}</span>
-                                                    <span className="rc-days">{dl == null ? '' : `${dl}d left`}</span>
-                                                    <span className="rc-source">{c.source}</span>
-                                                    {i === 0 && <span className="rc-badge">Will be used</span>}
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                    <p className="modal-tip" style={{ marginTop: 8, fontSize: 12, opacity: 0.8 }}>
-                                        Using 1 credit clears exhausted 5H / weekly window immediately; irreversible. If quota not maxed, upstream may return nothing to reset and <strong>not deduct</strong>.
-                                    </p>
-                                </>
-                            ) : (
-                                <p className="modal-tip">No manual reset credits for this account.</p>
-                            )}
-                        </div>
-                        <div className="modal-footer">
-                            <button type="button" className="btn btn-ghost" onClick={closeResetModal} disabled={resetting}>Cancel</button>
-                            <button type="button" className="btn btn-ghost"
-                                onClick={() => openResetModal(resetModal.id, resetModal.name, resetModal.credits)}
-                                disabled={resetting || resetListLoading}>Query again</button>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={handleConsumeReset}
-                                disabled={resetting || resetListLoading || !!resetListError || !resetList?.length}
-                            >
-                                {resetting ? 'Resetting…' : 'Reset now'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {cookieEditor && (
-                <div className="modal-overlay" onClick={() => !savingCookie && setCookieEditor(null)}>
-                    <div className="modal-content" onClick={e => e.stopPropagation()}>
-                        <div className="modal-header">
-                            <div className="header-top">
-                                <h2>Edit MiMo quota Cookie</h2>
-                                <button className="close-btn" onClick={() => setCookieEditor(null)} disabled={savingCookie}>
-                                    ×
-                                </button>
-                            </div>
-                        </div>
-                        <div className="modal-body">
-                            <p className="modal-tip" style={{ marginBottom: 12 }}>
-                                Account: {cookieEditor.name}. Sign in at <code>platform.xiaomimimo.com</code>, copy <code>Cookie:</code> header from Network.
-                            </p>
-                            <textarea
-                                value={cookieEditor.value}
-                                onChange={e => setCookieEditor(prev => prev ? { ...prev, value: e.target.value } : prev)}
-                                rows={5}
-                                placeholder="Cookie: api-platform_serviceToken=...; userId=...; api-platform_ph=..."
-                                style={{ fontFamily: 'ui-monospace, Menlo, monospace', fontSize: 12, width: '100%' }}
-                                disabled={savingCookie}
-                            />
-                        </div>
-                        <div className="modal-footer">
-                            <button type="button" className="btn btn-ghost" onClick={() => setCookieEditor(null)} disabled={savingCookie}>
-                                Cancel
-                            </button>
-                            <button type="button" className="btn btn-primary" onClick={handleSaveUsageCookie} disabled={savingCookie}>
-                                {savingCookie ? 'Saving…' : 'Save and refresh'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <ResetCreditsModal id={resetModal.id} name={resetModal.name}
+                    onClose={() => setResetModal(null)}
+                    onResult={async ({ ok, text, refresh }) => {
+                        setPushToast({ type: ok ? 'success' : 'error', text });
+                        setTimeout(() => setPushToast(null), 5000);
+                        if (refresh) await handleRefreshOne(resetModal.id);
+                    }} />
             )}
 
             {inviteModal && <ReferralInviteModal key={inviteModal.id} {...inviteModal} onClose={() => setInviteModal(null)} />}

@@ -38,7 +38,7 @@ pub struct ImportSummary {
 pub struct BulkImportResult {
     pub summaries: Vec<ImportSummary>,
     pub accounts: Vec<BulkParsedAccountInfo>,
-    /// 把所有 file-level error 也透出来（比如 zip 解压失败、JSON 解析失败）
+    /// 把所有 file-level error 也透出来（比如 zip 解压失败、Could not parse JSON）
     pub fatal: Vec<String>,
 }
 

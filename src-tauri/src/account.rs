@@ -40,6 +40,13 @@ pub struct AppSettings {
     #[serde(default = "default_theme_palette")]
     pub theme_palette: String,
 
+    #[serde(default)]
+    pub widget: WidgetSettings,
+    #[serde(default)]
+    pub next_account_override: Option<String>,
+    #[serde(default = "default_true")]
+    pub claude_priming_enabled: bool,
+
     /// Account label used by the floating quota widget: "number" or "emoji".
     #[serde(default = "default_quota_widget_identity")]
     pub quota_widget_identity: String,
@@ -194,6 +201,68 @@ fn default_theme_palette() -> String {
     "obsidian".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WidgetSettings {
+    pub enabled: bool,
+    pub visibility: String,
+    pub always_on_top: bool,
+    pub scale: f64,
+    pub opacity: f64,
+    pub show_codex: bool,
+    pub show_claude: bool,
+    pub show_fable: bool,
+    pub show_resets: bool,
+    pub t3_broker_integration: bool,
+    pub codex_account_mode: String,
+    pub claude_account_mode: String,
+    pub codex_account_count: usize,
+    pub claude_account_count: usize,
+    pub codex_account_ids: Vec<String>,
+    pub claude_account_ids: Vec<String>,
+}
+impl Default for WidgetSettings {
+    fn default() -> Self {
+        Self { enabled: true, visibility: "t3".into(), always_on_top: true,
+            scale: 1.0, opacity: 0.94, show_codex: true, show_claude: true, show_fable: false, show_resets: true,
+            t3_broker_integration: false,
+            codex_account_mode: "active".into(), claude_account_mode: "active".into(),
+            codex_account_count: 1, claude_account_count: 1,
+            codex_account_ids: vec![], claude_account_ids: vec!["default".into()] }
+    }
+}
+impl WidgetSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.visibility.as_str(), "t3" | "codex" | "either" | "always") {
+            return Err("Choose a valid widget visibility mode".into());
+        }
+        if !self.scale.is_finite() || !(0.8..=1.8).contains(&self.scale)
+            || !self.opacity.is_finite() || !(0.4..=1.0).contains(&self.opacity) {
+            return Err("Widget size or opacity is outside the supported range".into());
+        }
+        for (mode, count, ids, enabled) in [
+            (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex),
+            (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude),
+        ] {
+            if !matches!(mode.as_str(), "active" | "selected" | "smart") || !(1..=3).contains(&count) {
+                return Err("Choose one to three accounts and a valid selection mode".into());
+            }
+            let unique: std::collections::HashSet<_> = ids.iter().collect();
+            if ids.len() > count || unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty())
+                || (enabled && mode == "selected" && ids.is_empty()) {
+                return Err("Choose distinct accounts for the widget slots".into());
+            }
+        }
+        if self.claude_account_ids.iter().any(|id| !crate::claude_accounts::IDS.contains(&id.as_str())) {
+            return Err("Unknown Claude widget account".into());
+        }
+        if !self.show_codex && !self.show_claude {
+            return Err("Enable at least one provider in the widget".into());
+        }
+        Ok(())
+    }
+}
+
 fn default_quota_widget_identity() -> String {
     "number".to_string()
 }
@@ -287,6 +356,9 @@ impl Default for AppSettings {
             inactive_refresh_days: default_inactive_refresh_days(),
             theme_palette: default_theme_palette(),
             quota_widget_identity: default_quota_widget_identity(),
+            widget: WidgetSettings::default(),
+            next_account_override: None,
+            claude_priming_enabled: true,
             allow_auto_switch_to_free: false,
             proxy_enabled: false,
             proxy_port: default_proxy_port(),
@@ -768,7 +840,7 @@ impl AccountStore {
             match serde_json::from_str::<Self>(&content) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("[AccountStore] 关键错误：无法解析 accounts.json ({}). \n内容可能损坏，为保护数据已回退到内存状态。错误内容：{}", path.display(), e);
+                    eprintln!("[AccountStore] Critical: cannot parse accounts.json ({}). \nThe file may be corrupted. Using in-memory state to protect existing data. Error: {}", path.display(), e);
                     Self::default()
                 }
             }
@@ -1054,7 +1126,7 @@ impl AccountStore {
                 acc.is_token_invalid = false;
                 changed = true;
                 println!(
-                    "[Migration] Relay 账号 {} 清除误标的 is_token_invalid",
+                    "[Migration] Relay account {}: cleared incorrect is_token_invalid flag",
                     acc.name
                 );
             }
@@ -1132,7 +1204,7 @@ impl AccountStore {
             acc.relay_category = Some(category.to_string());
             changed = true;
             println!(
-                "[Migration] Relay 账号 {} category → {}",
+                "[Migration] Relay account {} category → {}",
                 acc.name, category
             );
         }
@@ -1162,7 +1234,7 @@ impl AccountStore {
             if acc.relay_homepage.as_deref() != Some(target.as_str()) {
                 acc.relay_homepage = Some(target);
                 changed = true;
-                println!("[Migration] MiMo 账号 {} homepage → plan-manage", acc.name);
+                println!("[Migration] MiMo account {} homepage → plan-manage", acc.name);
             }
         }
         changed
@@ -1186,7 +1258,7 @@ impl AccountStore {
                 acc.relay_usage_cache = None; // 清掉旧错值
                 changed = true;
                 println!(
-                    "[Migration] GLM 账号 {} usage_preset: openai_compat → glm_zhipu",
+                    "[Migration] GLM account {} usage_preset: openai_compat → glm_zhipu",
                     acc.name
                 );
             }
@@ -1195,7 +1267,7 @@ impl AccountStore {
                 acc.relay_model_fallback = Some("glm-5.1".to_string());
                 changed = true;
                 println!(
-                    "[Migration] GLM 账号 {} 补默认 model_fallback=glm-5.1",
+                    "[Migration] GLM account {}: set default model_fallback=glm-5.1",
                     acc.name
                 );
             }
@@ -1307,6 +1379,43 @@ impl AccountStore {
         ensure_private_file_permissions(&path)?;
 
         Ok(())
+    }
+
+    /// Save a browser login in place; never replace another workspace or user.
+    pub fn save_oauth_account(
+        &mut self,
+        email: String,
+        auth_json: Value,
+        notes: Option<String>,
+        target_id: Option<&str>,
+    ) -> Result<Account, String> {
+        let matches = |account: &Account| {
+            matches!(account.kind, AccountKind::Legacy | AccountKind::ChatgptOauth)
+                && Self::auth_identity_matches(&account.auth_json, &auth_json)
+                && Self::extract_email(&account.auth_json)
+                    .unwrap_or_else(|| account.name.clone()).eq_ignore_ascii_case(&email)
+        };
+        let existing_id = if let Some(id) = target_id {
+            let account = self.accounts.get(id).ok_or("Account no longer exists")?;
+            if !matches(account) {
+                return Err("Sign in with the same OpenAI account and workspace to re-login this account.".into());
+            }
+            Some(id.to_string())
+        } else {
+            self.accounts.values().filter(|a| matches(a))
+                .min_by_key(|a| a.created_at).map(|a| a.id.clone())
+        };
+        if let Some(id) = existing_id {
+            let account = self.accounts.get_mut(&id).unwrap();
+            account.refresh_token = Self::extract_refresh_token(&auth_json);
+            account.auth_json = auth_json;
+            account.is_logged_out = false;
+            account.is_token_invalid = false;
+            account.cached_quota = None;
+            account.keepalive = KeepaliveState::default();
+            return Ok(account.clone());
+        }
+        Ok(self.add_account(email, auth_json, notes))
     }
 
     /// 添加新账号
@@ -1513,7 +1622,7 @@ impl AccountStore {
 
         account.last_used = Some(Utc::now());
 
-        println!("正在切换账号: {}", id);
+        println!("Switching account: {}", id);
         if force_write_disk || anchor_id.is_none() || target_is_anchor {
             // 无 anchor、切回 anchor、或 Desktop 强制落盘：写 auth.json。
             // Relay 走 ApiKey schema，订阅号走原 OAuth schema —— 见 to_codex_auth_value 注释。
@@ -1525,18 +1634,21 @@ impl AccountStore {
                     anchor_id.as_deref().unwrap_or("?"),
                 );
             } else {
-                println!("账号切换成功: auth.json 已更新");
+                println!("Account switched; auth.json updated");
             }
         } else {
             // anchor 模式 + 切到非 anchor：跳过写 auth.json，让 Codex.app 仍以 anchor 身份在线。
             println!(
-                "[Switch] 手机锚生效（anchor={}），目标 {} 非 anchor → 跳过写 auth.json",
+                "[Switch] Phone anchor active (anchor={}); target {} is not the anchor; skipping auth.json write",
                 anchor_id.as_deref().unwrap_or("?"),
                 id,
             );
         }
 
         self.current = Some(id.to_string());
+        if self.settings.next_account_override.as_deref() == Some(id) {
+            self.settings.next_account_override = None;
+        }
         Ok(())
     }
 
@@ -2138,7 +2250,7 @@ impl AccountStore {
 
         if !Self::auth_identity_matches(&account.auth_json, &auth_json) {
             eprintln!(
-                "拒绝同步：身份不匹配 (外部 account_id: {:?}, 本地 account_id: {:?}, 外部 uid: {:?}, 本地 uid: {:?})",
+                "Sync rejected: account identity mismatch (external account_id: {:?}, local account_id: {:?}, external uid: {:?}, local uid: {:?})",
                 external_account_id, local_account_id, external_uid, local_uid
             );
             return false;
@@ -2150,7 +2262,7 @@ impl AccountStore {
             if let Some(email) = external_email {
                 if email != local_name {
                     eprintln!(
-                        "拒绝同步：账号名与 token 邮箱不一致 (name: {:?}, token email: {:?})",
+                        "Sync rejected: account name does not match token email (name: {:?}, token email: {:?})",
                         account.name, email
                     );
                     return false;
@@ -2216,6 +2328,44 @@ impl AccountStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn widget_accounts_default_and_legacy_settings_follow_one_per_provider() {
+        let widget: super::WidgetSettings = serde_json::from_str(r#"{"show_claude":true}"#).unwrap();
+        assert_eq!(widget.codex_account_count, 1);
+        assert_eq!(widget.claude_account_count, 1);
+        assert_eq!(widget.codex_account_mode, "active");
+        assert_eq!(widget.claude_account_mode, "active");
+        assert!(widget.validate().is_ok());
+        assert!(!widget.t3_broker_integration);
+        let mut smart=widget.clone();smart.codex_account_mode="smart".into();smart.claude_account_mode="smart".into();smart.t3_broker_integration=true;
+        assert!(smart.validate().is_ok());
+        assert!(serde_json::from_str::<super::WidgetSettings>(r#"{"t3_broker_integration":"yes"}"#).is_err());
+        assert!(super::WidgetSettings::default().show_claude);
+    }
+
+    #[test]
+    fn widget_accounts_save_six_slots_and_reject_invalid_choices() {
+        let mut widget = super::WidgetSettings::default();
+        widget.codex_account_mode = "selected".into();
+        widget.claude_account_mode = "selected".into();
+        widget.codex_account_count = 3;
+        widget.claude_account_count = 3;
+        widget.codex_account_ids = vec!["one".into(), "two".into(), "three".into()];
+        widget.claude_account_ids = vec!["tertiary".into(), "default".into(), "secondary".into()];
+        assert!(widget.validate().is_ok());
+        let saved = serde_json::to_string(&widget).unwrap();
+        assert_eq!(widget, serde_json::from_str(&saved).unwrap());
+        widget.claude_account_count = 4;
+        assert!(widget.validate().is_err());
+        widget.claude_account_count = 3;
+        widget.claude_account_ids[1] = "tertiary".into();
+        assert!(widget.validate().is_err());
+        widget.claude_account_ids = vec!["missing".into()];
+        assert!(widget.validate().is_err());
+        widget.claude_account_ids.clear();
+        assert!(widget.validate().is_err());
+    }
+
     #[tokio::test]
     async fn google_credentials_never_enter_openai_keepalive() {
         let mut store = super::AccountStore::default();
@@ -2483,6 +2633,28 @@ mod tests {
             !AccountStore::auth_identity_matches(&seat_a, &seat_b),
             "team 同 workspace 不同成员必须判为不同号"
         );
+    }
+
+    #[test]
+    fn oauth_relogin_updates_in_place_and_rejects_other_identity() {
+        let mut store = AccountStore::default();
+        let before = auth_with_uid("a@example.com", "ws-1", "user-A", "old");
+        let mut account = store.add_account("a@example.com".into(), before, Some("keep notes".into()));
+        account.is_logged_out = true;
+        account.is_token_invalid = true;
+        store.accounts.insert(account.id.clone(), account.clone());
+        let other = auth_with_uid("b@example.com", "ws-1", "user-B", "other");
+        assert!(store.save_oauth_account("b@example.com".into(), other, None, Some(&account.id)).is_err());
+        assert!(store.accounts[&account.id].is_logged_out);
+        let fresh = auth_with_uid("a@example.com", "ws-1", "user-A", "new");
+        let renewed = store.save_oauth_account("a@example.com".into(), fresh.clone(), None, Some(&account.id)).unwrap();
+        assert_eq!(renewed.id, account.id);
+        assert_eq!(renewed.notes, account.notes);
+        assert_eq!(renewed.refresh_token.as_deref(), Some("new"));
+        assert!(!renewed.is_logged_out && !renewed.is_token_invalid);
+        let added = store.save_oauth_account("a@example.com".into(), fresh, None, None).unwrap();
+        assert_eq!(added.id, account.id);
+        assert_eq!(store.accounts.len(), 1);
     }
 
     #[test]

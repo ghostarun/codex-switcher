@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""codex_switcher usage | active — show 5h/weekly limits for all Codex accounts + Claude.
+"""codexswitcher usage | active — show 5h/weekly limits for all Codex accounts + Claude.
 
 Read-only: Codex limits are fetched live from chatgpt.com (wham/usage) using the
 account tokens in ~/.codex-switcher/accounts.json (--cached uses the app's cache); Claude data comes from the
@@ -8,7 +8,7 @@ Tokens are never refreshed or written.
 """
 import json, os, re, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 CS = os.path.expanduser("~/.codex-switcher/accounts.json")
 CL = os.path.expanduser("~/.claude/.credentials.json")
@@ -28,8 +28,15 @@ def fmt_dur(sec):
     d, r = divmod(int(sec), 86400); h, r = divmod(r, 3600); m = r // 60
     return f"{d}d{h:02d}h" if d else f"{h}h{m:02d}m" if h else f"{m}m"
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+def fmt_ist(ts):
+    t = datetime.fromtimestamp(ts, IST)
+    same_day = t.date() == datetime.now(IST).date()
+    return t.strftime("%H:%M IST" if same_day else "%b %d %H:%M IST")
+
 def row(label, used, reset_ts):
-    rst = f"resets in {fmt_dur(reset_ts - time.time())}" if reset_ts else ""
+    rst = f"resets {fmt_ist(reset_ts)}" if reset_ts else ""
     return f"    {label:<7}{bar(used)}  {rst}"
 
 def live_codex(a):
@@ -205,7 +212,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "active":
         active(); return
     if len(sys.argv) < 2 or sys.argv[1] != "usage":
-        print("usage: codex_switcher usage [--cached] | active"); sys.exit(2)
+        print("usage: codexswitcher usage [--cached] | active"); sys.exit(2)
     codex("--cached" not in sys.argv); print(); claude()
 
 main()

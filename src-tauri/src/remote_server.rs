@@ -58,10 +58,10 @@ pub(crate) fn schedule_save(store: Arc<Mutex<AccountStore>>) {
     tokio::task::spawn_blocking(move || {
         if let Ok(s) = store.lock() {
             if let Err(e) = s.save() {
-                eprintln!("[Store] schedule_save 失败: {}", e);
+                eprintln!("[Store] schedule_save failed: {}", e);
             }
         } else {
-            eprintln!("[Store] schedule_save 拿不到锁（poisoned）");
+            eprintln!("[Store] schedule_save could not acquire poisoned lock");
         }
     });
 }
@@ -85,7 +85,7 @@ pub fn spawn_remote_server(
         let ip: std::net::IpAddr = match bind.parse() {
             Ok(i) => i,
             Err(e) => {
-                eprintln!("[RemoteServer] bind 地址解析失败 ({}): {}", bind, e);
+                eprintln!("[RemoteServer] Could not parse bind address ({}): {}", bind, e);
                 return;
             }
         };
@@ -93,11 +93,11 @@ pub fn spawn_remote_server(
         let listener = match TcpListener::bind(addr).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[RemoteServer] 绑定 {} 失败: {}", addr, e);
+                eprintln!("[RemoteServer] Could not bind {}: {}", addr, e);
                 return;
             }
         };
-        println!("[RemoteServer] Server HTTP API 已启动: http://{}", addr);
+        println!("[RemoteServer] Server HTTP API started: http://{}", addr);
 
         let state = Arc::new(ApiState {
             store,
@@ -110,7 +110,7 @@ pub fn spawn_remote_server(
             let (stream, peer) = match listener.accept().await {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("[RemoteServer] accept 失败: {}", e);
+                    eprintln!("[RemoteServer] Accept failed: {}", e);
                     continue;
                 }
             };
@@ -126,7 +126,7 @@ pub fn spawn_remote_server(
                     .serve_connection(io, service)
                     .await
                 {
-                    eprintln!("[RemoteServer] 连接错误: {}", e);
+                    eprintln!("[RemoteServer] Connection error: {}", e);
                 }
             });
         }
@@ -644,7 +644,7 @@ async fn handle_antigravity_oauth_complete(
         Err(error) => {
             return json_resp(
                 StatusCode::BAD_REQUEST,
-                json!({"error": format!("OAuth JSON 解析失败: {error}")}),
+                json!({"error": format!("Could not parse OAuth JSON: {error}")}),
             )
         }
     };
@@ -721,7 +721,7 @@ async fn handle_upsert(state: &ApiState, req: Request<Incoming>) -> Response<Res
         Err(e) => {
             return json_resp(
                 StatusCode::BAD_REQUEST,
-                json!({"error": format!("JSON 解析失败: {}", e)}),
+                json!({"error": format!("Could not parse JSON: {}", e)}),
             );
         }
     };
@@ -823,7 +823,7 @@ async fn handle_upsert(state: &ApiState, req: Request<Incoming>) -> Response<Res
             return err_resp(e);
         }
         if let Err(e) = store.save() {
-            return err_resp(format!("保存失败: {}", e));
+            return err_resp(format!("Could not save: {}", e));
         }
         (final_id, action)
     };
@@ -839,7 +839,7 @@ async fn handle_upsert(state: &ApiState, req: Request<Incoming>) -> Response<Res
                     id,
                     upserted: action,
                     quota_refreshed: false,
-                    quota_error: Some("锁获取失败".to_string()),
+                    quota_error: Some("Could not acquire lock".to_string()),
                 };
                 return match serde_json::to_vec(&body) {
                     Ok(v) => resp_with_body(StatusCode::OK, v),
@@ -921,12 +921,12 @@ async fn handle_upsert(state: &ApiState, req: Request<Incoming>) -> Response<Res
                             if terminal {
                                 schedule_save(state.store.clone());
                             }
-                            quota_error = Some(format!("刷新 token 失败: {}", e));
+                            quota_error = Some(format!("Could not refresh token: {}", e));
                             None
                         }
                     }
                 } else {
-                    quota_error = Some("无 access_token 且无 refresh_token".to_string());
+                    quota_error = Some("No access_token or refresh_token available".to_string());
                     None
                 }
             }
@@ -1020,7 +1020,7 @@ async fn handle_upsert(state: &ApiState, req: Request<Incoming>) -> Response<Res
                 StatusCode::BAD_REQUEST,
                 json!({
                     "error": if crate::scheduler::is_logged_out_error(error) {
-                        "ACCOUNT_LOGGED_OUT:登录已失效，refresh_token 已过期或被撤销，请重新登录"
+                        "ACCOUNT_LOGGED_OUT:Login expired or revoked. Sign in again to renew the refresh token."
                     } else {
                         error
                     }
@@ -1058,7 +1058,7 @@ fn handle_delete(state: &ApiState, id: &str) -> Response<ResponseBody> {
             return json_resp(StatusCode::BAD_REQUEST, json!({"error": e}));
         }
         if let Err(e) = store.save() {
-            return err_resp(format!("保存失败: {}", e));
+            return err_resp(format!("Could not save: {}", e));
         }
     }
     // 通知 UI 刷新（client 通过 remote API 触发的变更也需要让 Server 本机 UI 同步）
@@ -1106,7 +1106,7 @@ async fn handle_refresh_account(state: &ApiState, id: &str) -> Response<Response
             if refresh_token.is_none() {
                 return json_resp(
                     StatusCode::BAD_REQUEST,
-                    json!({"error": "TOKEN_INVALID:无 access_token 且无 refresh_token"}),
+                    json!({"error": "TOKEN_INVALID:No access_token or refresh_token available"}),
                 );
             }
             match crate::oauth::refresh_access_token_locked_fresh(&state.store, &id).await {
@@ -1135,7 +1135,7 @@ async fn handle_refresh_account(state: &ApiState, id: &str) -> Response<Response
                 Err(e) => {
                     return json_resp(
                         StatusCode::BAD_REQUEST,
-                        json!({"error": format!("TOKEN_INVALID:刷新 token 失败: {}", e)}),
+                        json!({"error": format!("TOKEN_INVALID:Could not refresh token: {}", e)}),
                     );
                 }
             }
@@ -1278,7 +1278,7 @@ async fn handle_switch(state: &ApiState, req: Request<Incoming>) -> Response<Res
             Err(e) => {
                 return json_resp(
                     StatusCode::BAD_REQUEST,
-                    json!({"error": format!("JSON 解析失败: {}", e)}),
+                    json!({"error": format!("Could not parse JSON: {}", e)}),
                 );
             }
         }
@@ -1368,10 +1368,10 @@ async fn handle_switch(state: &ApiState, req: Request<Incoming>) -> Response<Res
     // (OPENAI_BASE_URL = localhost:proxy_port)，永远拿到 store.current 的 token。
     let hot = crate::account::should_hot_switch(&store.settings, store.settings.proxy_enabled);
     if let Err(e) = store.switch_to(&new_id, hot) {
-        return err_resp(format!("switch_to 失败: {}", e));
+        return err_resp(format!("Account switch failed: {}", e));
     }
     if let Err(e) = store.save() {
-        return err_resp(format!("保存失败: {}", e));
+        return err_resp(format!("Could not save: {}", e));
     }
     let to_name = store
         .accounts
@@ -1454,7 +1454,7 @@ async fn handle_solo_current(
         Err(e) => {
             return json_resp(
                 StatusCode::BAD_REQUEST,
-                json!({"error": format!("JSON 解析失败: {}", e)}),
+                json!({"error": format!("Could not parse JSON: {}", e)}),
             );
         }
     };
@@ -1480,13 +1480,13 @@ async fn handle_solo_current(
         //   尊重 Server 那边的独立工作状态
         if apply_to_disk {
             if let Err(e) = store.switch_to(&new_id, false) {
-                return err_resp(format!("switch_to 失败: {}", e));
+                return err_resp(format!("Account switch failed: {}", e));
             }
         } else {
             store.current = Some(new_id.clone());
         }
         if let Err(e) = store.save() {
-            return err_resp(format!("保存失败: {}", e));
+            return err_resp(format!("Could not save: {}", e));
         }
         let to = store
             .accounts
@@ -1526,7 +1526,7 @@ async fn handle_upload_skill(req: Request<Incoming>, query: &str) -> Response<Re
     if name.is_empty() {
         return json_resp(
             StatusCode::BAD_REQUEST,
-            json!({"error": "缺少 name 查询参数"}),
+            json!({"error": "Missing name query parameter"}),
         );
     }
     let body = match req.collect().await {

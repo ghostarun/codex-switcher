@@ -14,19 +14,11 @@ export function TwoPcActivity() {
     return () => { stopped = true; clearInterval(timer); };
   }, []);
   if (!status?.enabled) return null;
-  const node = (n: Node, local: boolean) => <div key={local ? 'local' : 'peer'} style={{ padding: '8px 0' }}>
-    <strong>{n.name || (local ? 'This PC' : 'Other PC')}</strong> {local ? '(this PC)' : ''} · {n.ip} · {n.proxy_running ? 'proxy running' : 'proxy stopped'}{n.primary ? ' · idle tie preference' : ''}
-    <div style={{ opacity: 0.7 }}>Switcher {n.switcher_version} · T3 Personal {n.t3_version ?? 'not detected'}</div>
-    <div>Live connections: {n.live_accounts.map(a => `${a.account.name} (${a.connections})`).join(', ') || 'none'}</div>
-    <div>Selected: {n.selected?.name ?? 'No account selected'}</div>
-    <div style={{ opacity: 0.7 }}>Last served: {n.last_served?.name ?? 'No request recorded since startup'}{n.last_request_at ? ` · ${new Date(n.last_request_at * 1000).toLocaleString()}` : ''}</div>
+  const node = (n: Node, local: boolean) => <div className="pc-node" key={local ? 'local' : 'peer'}>
+    <div><strong>{n.name || (local ? 'This PC' : 'Other PC')}</strong><span className={`pc-status ${n.proxy_running ? 'online' : ''}`}>{n.proxy_running ? 'Online' : 'Proxy stopped'}</span></div>
+    <p>{n.live_accounts.length ? n.live_accounts.map(a => `${a.account.name} · ${a.connections} live`).join(', ') : 'Idle · no live requests'}</p>
+    <small>Selected: {n.selected?.name ?? 'None'}</small>
+    <details><summary>Connection details</summary><small>{n.ip} · Switcher {n.switcher_version} · T3 {n.t3_version ?? 'not detected'}<br/>Last served: {n.last_served?.name ?? 'No request recorded'}{n.last_request_at ? ` · ${new Date(n.last_request_at * 1000).toLocaleTimeString()}` : ''}</small></details>
   </div>;
-  return <section className="settings-section" style={{ marginBottom: 20 }} aria-label="Two-PC activity">
-    <h3>Two-PC activity</h3>
-    {node(status.local, true)}
-    {status.peer ? node(status.peer, false) : <div>{status.peer_ip}: {status.peer_online ? 'Tailscale online; Switcher activity unavailable' : 'Offline or not connected to Tailscale'}</div>}
-    {status.sharing && <div>Both PCs selected the same account{status.prefer_separate ? '; sharing until another usable account is available.' : '.'}</div>}
-    {status.peer && (status.peer.switcher_version !== status.local.switcher_version || status.peer.t3_version !== status.local.t3_version) && <div role="status">Versions differ between PCs. Run the personal DentoBot tools check before handoff.</div>}
-    {status.error && <div role="status">{status.error}</div>}
-  </section>;
+  return <section className="two-pc-footer" aria-label="Two-PC activity"><header><h3>Two-PC activity</h3><span>{status.peer_online ? 'Peer connected' : 'Peer offline'}</span></header><div className="pc-grid">{node(status.local, true)}{status.peer ? node(status.peer, false) : <p>{status.peer_ip} · {status.peer_online ? 'Activity unavailable' : 'Offline'}</p>}</div>{status.sharing && <p>Sharing an account until another eligible account is available.</p>}{status.error && <p role="status">{status.error}</p>}</section>;
 }

@@ -388,15 +388,6 @@
 .agy-model-quota-row > strong { color: var(--text-primary); font-size: 10px; overflow-wrap: anywhere; }
 .agy-model-quotas .quota-grid { gap: 5px 7px; }
 
-.badge {
-    padding: 2px 8px;
-    font-size: 10px;
-    font-weight: 700;
-    border-radius: 4px;
-    text-transform: uppercase;
-    flex-shrink: 0;
-}
-
 .badge.current {
     background: rgba(63, 185, 80, 0.2);
     color: var(--success-color);
@@ -450,87 +441,6 @@
     .badge.reset-credits.clickable.limited {
         animation: none;
     }
-}
-
-/* 主动重置弹窗：列出所有重置次数及到期时间 */
-.reset-credit-modal {
-    max-width: 480px;
-}
-
-.reset-credit-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 8px;
-    overflow: hidden;
-}
-
-.reset-credit-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    font-size: 13px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-}
-
-.reset-credit-row:last-child {
-    border-bottom: none;
-}
-
-/* 最早到期（即将被消耗）那条整行高亮 */
-.reset-credit-row:first-child {
-    background: rgba(56, 189, 248, 0.1);
-}
-
-.reset-credit-row .rc-mark {
-    width: 12px;
-    color: #38bdf8;
-    font-weight: 700;
-}
-
-.reset-credit-row .rc-expiry {
-    font-family: ui-monospace, Menlo, monospace;
-    min-width: 92px;
-    color: #e2e8f0;
-}
-
-.reset-credit-row .rc-days {
-    min-width: 52px;
-    color: #94a3b8;
-    font-size: 12px;
-}
-
-/* 到期紧迫度着色 */
-.reset-credit-row.warn .rc-days {
-    color: #fbbf24;
-}
-
-.reset-credit-row.urgent .rc-days {
-    color: #f87171;
-    font-weight: 600;
-}
-
-.reset-credit-row .rc-source {
-    flex: 1;
-    color: #cbd5e1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.reset-credit-row .rc-badge {
-    flex-shrink: 0;
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.22);
-    color: #7dd3fc;
-}
-
-.modal-tip.err {
-    color: #f87171;
 }
 
 .badge.expired {
@@ -822,66 +732,6 @@
     font-weight: 700;
 }
 
-.account-expiry-modal {
-    width: min(420px, calc(100vw - 32px));
-    padding: 0;
-    overflow: hidden;
-}
-
-.account-expiry-modal-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 20px 22px 14px;
-    border-bottom: 1px solid var(--border-color);
-}
-
-.account-expiry-modal-header h2 {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 18px;
-}
-
-.account-expiry-modal-header p {
-    margin: 5px 0 0;
-    color: var(--text-muted);
-    font-size: 12px;
-}
-
-.account-expiry-modal-body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 18px 22px;
-}
-
-.account-expiry-modal-body label {
-    color: var(--text-secondary);
-    font-size: 12px;
-    font-weight: 600;
-}
-
-.account-expiry-modal-body input[type='date'],
-.account-expiry-modal-body input[type='number'],
-.account-expiry-modal-body select {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px 12px;
-    color: var(--text-primary);
-    color-scheme: dark;
-    background: var(--input-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    outline: none;
-}
-
-.account-expiry-modal-body input[type='date']:focus,
-.account-expiry-modal-body input[type='number']:focus,
-.account-expiry-modal-body select:focus {
-    border-color: rgba(56, 189, 248, 0.7);
-    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
-}
-
 .widget-id-badge {
     padding: 2px 5px;
     border: 1px solid rgba(56, 189, 248, .25);
@@ -895,60 +745,6 @@
 .widget-id-badge:hover {
     border-color: rgba(56, 189, 248, .65);
     background: rgba(56, 189, 248, .16);
-}
-
-.account-expiry-help,
-.account-expiry-error {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.5;
-}
-
-.account-expiry-help {
-    color: var(--text-muted);
-}
-
-.account-expiry-error {
-    color: #f87171;
-}
-
-.account-expiry-modal-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 14px 22px 20px;
-}
-
-.account-expiry-modal-actions-right {
-    display: flex;
-    gap: 8px;
-}
-
-.account-expiry-modal-actions .primary-btn,
-.account-expiry-modal-actions .secondary-btn {
-    padding: 8px 14px;
-    font: inherit;
-    font-size: 12px;
-    border-radius: 7px;
-    cursor: pointer;
-}
-
-.account-expiry-modal-actions .primary-btn {
-    color: #fff;
-    background: #2563eb;
-    border: 1px solid #3b82f6;
-}
-
-.account-expiry-modal-actions .secondary-btn {
-    color: var(--text-secondary);
-    background: var(--input-bg);
-    border: 1px solid var(--border-color);
-}
-
-.account-expiry-modal-actions button:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
 }
 
 .col-actions {
@@ -1071,70 +867,6 @@
     color: #86efac;
     background: rgba(34, 197, 94, 0.14);
     border-color: rgba(34, 197, 94, 0.45);
-}
-
-.window-prime-options {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-.window-prime-option {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border: 1px solid var(--border-color);
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.025);
-    cursor: pointer;
-}
-
-.window-prime-option:hover {
-    border-color: rgba(56, 189, 248, 0.5);
-    background: rgba(56, 189, 248, 0.06);
-}
-
-.window-prime-option input {
-    width: 18px;
-    height: 18px;
-    accent-color: #38bdf8;
-}
-
-.window-prime-option span {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-}
-
-.window-prime-option strong {
-    color: var(--text-primary);
-    font-size: 13px;
-}
-
-.window-prime-option small {
-    color: var(--text-muted);
-    font-size: 11px;
-}
-
-.window-prime-status {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 9px 11px;
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--text-muted);
-    font-size: 11px;
-}
-
-.window-prime-status .ok {
-    color: var(--success-color, #3fb950);
-}
-
-.window-prime-status .err {
-    color: #f0883e;
-    word-break: break-word;
 }
 
 .account-row:hover .wakeup-row {
@@ -1331,45 +1063,11 @@
         transform: rotate(360deg);
     }
 }
-
-/* ── 中转站类型 badge & 余额展示 ── */
-.badge.kind-chatgpt {
-    background: rgba(16, 163, 127, 0.14);
-    color: #10a37f;
-}
-
-.badge.kind-openai {
-    background: rgba(59, 130, 246, 0.14);
-    color: #3b82f6;
-}
-
-.badge.kind-relay {
-    background: rgba(168, 85, 247, 0.16);
-    color: #a855f7;
-}
-
-.badge.kind-antigravity {
-    color: #0f7b5a;
-    background: rgba(52, 168, 83, 0.14);
-    border-color: rgba(52, 168, 83, 0.32);
-}
 .badge.google-tier { letter-spacing: .02em; }
 .badge.google-tier-free { background: var(--badge-bg); color: var(--text-muted); }
 .badge.google-tier-unknown { background: var(--badge-bg); color: var(--text-muted); text-transform: none; }
 .badge.google-tier-pro { background: color-mix(in srgb, var(--primary-color) 20%, transparent); color: var(--primary-color); }
 .badge.google-tier-ultra { background: color-mix(in srgb, var(--purple-color) 22%, transparent); color: var(--purple-color); }
-
-/* Coding Plan / Token Plan 类（厂商自家订阅） */
-.badge.kind-codingplan {
-    background: rgba(245, 158, 11, 0.14);
-    color: #fbbf24;
-}
-
-/* 厂商按量付费 / 三方 API */
-.badge.kind-thirdparty {
-    background: rgba(59, 130, 246, 0.14);
-    color: #60a5fa;
-}
 
 .relay-base-url {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

@@ -4,7 +4,7 @@
 //! HTTP: Header 转发逻辑与官方 responses-api-proxy 一致
 //! WebSocket: 双向桥接，支持 Codex App 的 WebSocket 通信
 //!
-//! 功能：SSE 流式转发 | WebSocket 透传 | 429 自动切号 | 封号检测 | 评分选号
+//! 功能：SSE 流式转发 | WebSocket 透传 | 429 Automatic account switch | 封号检测 | 评分选号
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -161,13 +161,13 @@ async fn silent_refresh_current(state: &ProxyState) -> SilentRefreshOutcome {
                         write_codex_auth_respecting_anchor(state, &current_id, &t.auth_json);
                         invalidate_remote_token_cache();
                         if let Some(tok) = token_str {
-                            println!("[Proxy] 通过 Server 刷新成功（{}），重试请求", remote_mode);
+                            println!("[Proxy] Server refresh succeeded ({}); retrying request", remote_mode);
                             return SilentRefreshOutcome::Refreshed(tok);
                         }
                     }
                     Err(e) => {
                         eprintln!(
-                            "[Proxy] Server fetch_token 失败 ({})：{}，降级本地 refresh",
+                            "[Proxy] Server fetch_token failed ({}): {}; falling back to local refresh",
                             remote_mode, e
                         );
                     }
@@ -175,7 +175,7 @@ async fn silent_refresh_current(state: &ProxyState) -> SilentRefreshOutcome {
             }
             Err(e) => {
                 eprintln!(
-                    "[Proxy] Server 不可达 ({})：{}，降级本地 refresh",
+                    "[Proxy] Server unreachable ({}): {}; falling back to local refresh",
                     remote_mode, e
                 );
             }
@@ -189,7 +189,7 @@ async fn silent_refresh_current(state: &ProxyState) -> SilentRefreshOutcome {
     // 让 codex 收个 401 走自己的重试链路，比赌"这一次本机刷成功就好"安全得多。
     if matches!(remote_mode.as_str(), "client" | "solo") {
         return SilentRefreshOutcome::OtherError(
-            "client/solo 模式禁止本机 rt 刷新；Server 不可达，跳过本机降级".into(),
+            "Local refresh is disabled in client/solo mode. Server is unreachable; local fallback skipped.".into(),
         );
     }
 
@@ -439,16 +439,16 @@ pub fn start(
         let listener = match TcpListener::bind(addr).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("[Proxy] 绑定端口 {} 失败: {}", port, e);
+                eprintln!("[Proxy] Could not bind port {}: {}", port, e);
                 return;
             }
         };
 
-        println!("[Proxy] 代理服务器已启动，监听 {}:{}", addr.ip(), port);
+        println!("[Proxy] Proxy started, listening on {}:{}", addr.ip(), port);
 
         let client = Client::builder()
             .build()
-            .expect("[Proxy] 构建 reqwest Client 失败");
+            .expect("[Proxy] Could not build reqwest client");
 
         let state = Arc::new(ProxyState {
             store,
@@ -474,7 +474,7 @@ pub fn start(
             let (stream, peer_addr) = match listener.accept().await {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("[Proxy] accept 失败: {}", e);
+                    eprintln!("[Proxy] Accept failed: {}", e);
                     continue;
                 }
             };
@@ -494,7 +494,7 @@ pub fn start(
                     .await
                 {
                     if !e.is_incomplete_message() {
-                        eprintln!("[Proxy] 连接 {} 错误: {}", peer_addr, e);
+                        eprintln!("[Proxy] Connection {} error: {}", peer_addr, e);
                     }
                 }
             });
@@ -551,12 +551,12 @@ async fn get_current_token(state: &ProxyState) -> Result<(String, bool), String>
                             remote_token_cache_put(&current_id, &tok, is_chatgpt);
                             return Ok((tok, is_chatgpt));
                         }
-                        eprintln!("[Proxy] Server 返回的 auth_json 里没有 access_token");
+                        eprintln!("[Proxy] Server auth_json response has no access_token");
                     }
-                    Err(e) => eprintln!("[Proxy] client 模式 fetch_token 失败，回退本地: {}", e),
+                    Err(e) => eprintln!("[Proxy] Client fetch_token failed; falling back locally: {}", e),
                 }
             }
-            Err(e) => eprintln!("[Proxy] client 模式 Server 不可达，回退本地: {}", e),
+            Err(e) => eprintln!("[Proxy] Server unreachable in client mode; falling back locally: {}", e),
         }
     }
 
@@ -603,7 +603,7 @@ async fn resolve_token_with_affinity(
     };
 
     // 0) 用户级硬路由优先：session_id 命中 enabled route → 强制用绑定账号 token，
-    //    即使账号被标 banned/logged_out 也照打（让上游回 401/403），不触发自动切号。
+    //    即使账号被标 banned/logged_out 也照打（让上游回 401/403），不触发Automatic account switch。
     let hard_route_hit: Option<(String, String, String)> = {
         let mut routes = state
             .session_routes
@@ -620,7 +620,7 @@ async fn resolve_token_with_affinity(
                         Some(tok) => Some((tok, acc.name.clone())),
                         None => {
                             eprintln!(
-                                "[Proxy] Hard route 命中 {} → {}，但账号缺 access_token；按策略仍透传请求",
+                                "[Proxy] Hard route {} → {} has no access_token; forwarding request as configured",
                                 sk, account_id
                             );
                             None
@@ -628,7 +628,7 @@ async fn resolve_token_with_affinity(
                     },
                     None => {
                         eprintln!(
-                            "[Proxy] Hard route 命中 {} → {}，但账号不存在；落回普通选号",
+                            "[Proxy] Hard route {} → {} references a missing account; using normal selection",
                             sk, account_id
                         );
                         None
@@ -700,7 +700,7 @@ async fn resolve_token_with_affinity(
                     .unwrap_or(false);
                 if !allow_in && !cur_is_relay && bound_is_relay {
                     println!(
-                        "[Proxy] affinity binding 指向 Relay 但 current 不是 Relay 且 relay_auto_switch_in=false，忽略 binding"
+                        "[Proxy] Ignoring Relay affinity binding: current is not Relay and relay_auto_switch_in=false"
                     );
                     None
                 } else {
@@ -2208,7 +2208,7 @@ fn should_preemptive_switch(state: &ProxyState) -> bool {
     }
 
     if account.is_banned || account.is_token_invalid || account.is_logged_out {
-        println!("[Proxy] 发现当前账号被封禁/失效/登出，触发预防性切号");
+        println!("[Proxy] Current account is banned, invalid, or logged out; switching proactively");
         return true;
     }
 
@@ -2232,7 +2232,7 @@ fn should_preemptive_switch(state: &ProxyState) -> bool {
             return false;
         }
         println!(
-            "[Proxy] Free 保护线触发: {:.0}% < {:.0}%",
+            "[Proxy] Free quota protection triggered: {:.0}% < {:.0}%",
             quota.five_hour_left, fg
         );
         return true;
@@ -2242,7 +2242,7 @@ fn should_preemptive_switch(state: &ProxyState) -> bool {
             return false;
         }
         println!(
-            "[Proxy] 5h 阈值触发: {:.0}% < {:.0}%",
+            "[Proxy] 5h threshold triggered: {:.0}% < {:.0}%",
             quota.five_hour_left, t5h
         );
         return true;
@@ -2251,7 +2251,7 @@ fn should_preemptive_switch(state: &ProxyState) -> bool {
         if has_active_session {
             return false;
         }
-        println!("[Proxy] 周阈值触发: {:.0}% < {:.0}%", quota.weekly_left, tw);
+        println!("[Proxy] Weekly threshold triggered: {:.0}% < {:.0}%", quota.weekly_left, tw);
         return true;
     }
     false
@@ -2266,7 +2266,7 @@ fn mark_current_banned(state: &ProxyState) {
                 account.is_banned = true;
                 let name = account.name.clone();
                 let _ = store.save();
-                println!("[Proxy] 账号 {} 已标记为封号", name);
+                println!("[Proxy] Account {} marked as banned", name);
                 let _ = state.app_handle.emit("proxy-account-banned", &name);
                 // macOS 系统通知（可配置）
                 if store.settings.notify_on_switch {
@@ -2275,7 +2275,7 @@ fn mark_current_banned(state: &ProxyState) {
                         let _ = std::process::Command::new("osascript")
                             .arg("-e")
                             .arg(format!(
-                                "display notification \"{}\" with title \"Codex Switcher\" subtitle \"检测到封号\"",
+                                "display notification \"{}\" with title \"Codex Switcher\" subtitle \"Account ban detected\"",
                                 notify_name
                             ))
                             .output();
@@ -2349,7 +2349,7 @@ fn mark_current_luna_reserve_depleted(state: &ProxyState) {
                     reserve.limit_reached = true;
                     reserve.used_percent = 100;
                     let _ = store.save();
-                    println!("[Proxy] 当前账号 Luna Reserve 已由上游确认耗尽");
+                    println!("[Proxy] Upstream confirmed Luna Reserve exhausted for current account");
                 }
             }
         }
@@ -2450,7 +2450,7 @@ fn spawn_quota_snapshot(
             }
             Err(e) => {
                 println!(
-                    "[QuotaSnap] {} 抓取失败（trigger={}）: {}",
+                    "[QuotaSnap] {} fetch failed (trigger={}): {}",
                     store_id, trigger, e
                 );
             }
@@ -2524,7 +2524,7 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
         .and_then(|a| a.cached_quota.as_ref())
         .map(|q| q.five_hour_left);
 
-    println!("[Proxy] 自动切号 → {} ({})", to_name, reason);
+    println!("[Proxy] Automatic account switch → {} ({})", to_name, reason);
 
     // 记录切号日志
     state.switch_logger.log_switch(
@@ -2577,10 +2577,10 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
                     if let Err(e) =
                         crate::remote_client::push_solo_switch(&base, &secret, &nid, false).await
                     {
-                        eprintln!("[Solo] 自动切号后 push Server 失败: {}", e);
+                        eprintln!("[Solo] Server push failed after automatic account switch: {}", e);
                     }
                 }
-                Err(e) => eprintln!("[Solo] Server 不可达，自动切号未同步: {}", e),
+                Err(e) => eprintln!("[Solo] Server unreachable; automatic switch not synced: {}", e),
             }
         });
     }
@@ -2593,7 +2593,7 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
             let _ = std::process::Command::new("osascript")
                 .arg("-e")
                 .arg(format!(
-                    "display notification \"{}\" with title \"Codex Switcher\" subtitle \"自动切号\"",
+                    "display notification \"{}\" with title \"Codex Switcher\" subtitle \"Automatic account switch\"",
                     notify_msg
                 ))
                 .output();
@@ -2603,7 +2603,7 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
     // 注入 WebSocket 消息标记（可配置，实验性）
     if inject_enabled {
         PENDING_INJECT_MSG.lock().ok().map(|mut msg| {
-            *msg = Some(format!("⚡ [Codex Switcher] 已切换到 {}", to_name));
+            *msg = Some(format!("⚡ [Codex Switcher] Switched to {}", to_name));
         });
     }
 
@@ -2742,7 +2742,7 @@ async fn handle_chat_inbound(
         let Some((account_id, pick)) = decided else {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "没有可用的 Pro 账号（chat 入站/Spark 需要一个 plan=pro 的账号；先刷新一次该号配额）",
+                "No Pro account available. Chat requests and Spark require a Pro account; refresh its quota first.",
             );
         };
         // current / 硬路由账号可能缺 access_token（刚导入、被清过），这跟"没有 Pro 号"
@@ -2750,13 +2750,13 @@ async fn handle_chat_inbound(
         let Some(acc) = store.accounts.get(&account_id) else {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("chat 入站选中的账号不存在: {}", account_id),
+                &format!("Selected chat account does not exist: {}", account_id),
             );
         };
         let Some(tok) = AccountStore::extract_access_token(&acc.auth_json) else {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("chat 入站选中的账号缺 access_token: {}", acc.name),
+                &format!("Selected chat account has no access_token: {}", acc.name),
             );
         };
         (tok, acc.name.clone(), pick, account_id)
@@ -2788,7 +2788,7 @@ async fn handle_chat_inbound(
         ChatInboundPick::SparkPro => "pro-scan",
     };
     println!(
-        "[ChatInbound] 账号={} model={} 选号={}",
+        "[ChatInbound] account={} model={} selection={}",
         name, model, pick_label
     );
 
@@ -2863,7 +2863,7 @@ async fn handle_chat_inbound(
         {
             Ok(r) => r,
             Err(e) => {
-                return error_response(StatusCode::BAD_GATEWAY, &format!("上游请求失败: {}", e))
+                return error_response(StatusCode::BAD_GATEWAY, &format!("Upstream request failed: {}", e))
             }
         };
         let status = resp.status();
@@ -2872,22 +2872,22 @@ async fn handle_chat_inbound(
             refresh_left -= 1;
             match silent_refresh_current(&state).await {
                 SilentRefreshOutcome::Refreshed(fresh) => {
-                    println!("[ChatInbound] current 401，静默刷新成功，用 current 重试");
+                    println!("[ChatInbound] Current account returned 401; silent refresh succeeded; retrying");
                     token = fresh;
                     continue;
                 }
                 other => {
                     let why = match other {
-                        SilentRefreshOutcome::LoggedOut => "current 已登出".to_string(),
+                        SilentRefreshOutcome::LoggedOut => "Current account is logged out".to_string(),
                         SilentRefreshOutcome::NoRefreshToken => {
-                            "current 没有 refresh_token".to_string()
+                            "Current account has no refresh_token".to_string()
                         }
                         SilentRefreshOutcome::OtherError(e) => e,
                         SilentRefreshOutcome::Refreshed(_) => unreachable!(),
                     };
                     // 刷不动就把上游 401 原样透回。这里刻意不切号 —— Worker 要的是
                     // "跟随 current"，悄悄换一个号会让下一轮又打到另一个账号上。
-                    eprintln!("[ChatInbound] current 401 且刷新失败：{}", why);
+                    eprintln!("[ChatInbound] Current account returned 401 and refresh failed: {}", why);
                 }
             }
         }
@@ -2900,7 +2900,7 @@ async fn handle_chat_inbound(
                     match do_switch(&state, &id, SwitchReason::Http429) {
                         Ok(()) => {
                             println!(
-                                "[ChatInbound] current 429（{}），已切到账号 {} 并重试",
+                                "[ChatInbound] Current account returned 429 ({}); switched to {} and retried",
                                 name, id
                             );
                             token = next;
@@ -2908,13 +2908,13 @@ async fn handle_chat_inbound(
                             continue;
                         }
                         Err(e) => {
-                            eprintln!("[ChatInbound] 429 切号失败：{}", e);
+                            eprintln!("[ChatInbound] Account switch after 429 failed: {}", e);
                         }
                     }
                 }
                 PickResult::Exhausted { earliest_reset } => {
                     eprintln!(
-                        "[ChatInbound] current 429 且账号池已全部耗尽，最早恢复：{:?}",
+                        "[ChatInbound] Current account returned 429; pool exhausted; earliest reset: {:?}",
                         earliest_reset
                     );
                 }
@@ -2939,7 +2939,7 @@ async fn handle_chat_inbound(
             break;
         }
         empty_retry_left -= 1;
-        println!("[ChatInbound] 空响应，重试一次");
+        println!("[ChatInbound] Empty response; retrying once");
     }
 
     if want_stream {
@@ -3047,7 +3047,7 @@ async fn handle_request(
             if let Some(hard_relay) = relay_route_for_account(&state, &account_id) {
                 if hard_relay.protocol == "chat_completions" {
                     println!(
-                        "[Proxy] Hard route WS → chat_completions Relay 适配器（{}）",
+                        "[Proxy] Hard route WS → chat_completions Relay adapter ({})",
                         hard_relay.account_id
                     );
                     return handle_chat_completions_relay_websocket(state, hard_relay, req).await;
@@ -3056,7 +3056,7 @@ async fn handle_request(
                 // 但需要把 store.current 临时改成绑定账号。WS 路径目前不支持 per-request
                 // 账号覆盖，暂不实现该分支（用户应该选 chat_completions 协议的 Relay 才 ok）。
                 println!(
-                    "[Proxy] Hard route 绑定的 Relay 是 responses 协议，WS 路径暂不支持 per-request 覆盖，落回 current"
+                    "[Proxy] Hard-routed Relay uses Responses; per-request override unsupported on WS; using current account"
                 );
             }
             // 绑定的不是 Relay（订阅号），WS 路径要做 per-request 账号覆盖很复杂。
@@ -3066,13 +3066,13 @@ async fn handle_request(
         if let Some(relay) = current_relay_route(&state) {
             if relay.protocol == "chat_completions" {
                 println!(
-                    "[Proxy] WebSocket upgrade 转入 chat_completions Relay 适配器：{}",
+                    "[Proxy] WebSocket upgrade routed to chat_completions Relay adapter: {}",
                     req.uri()
                 );
                 return handle_chat_completions_relay_websocket(state, relay, req).await;
             }
         }
-        println!("[Proxy] WebSocket upgrade 请求: {}", req.uri());
+        println!("[Proxy] WebSocket upgrade request: {}", req.uri());
         return handle_websocket(state, req).await;
     }
 
@@ -3087,8 +3087,8 @@ async fn handle_request(
     let body_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(e) => {
-            eprintln!("[Proxy] 读取请求体失败: {}", e);
-            return Ok(error_response(StatusCode::BAD_REQUEST, "读取请求体失败"));
+            eprintln!("[Proxy] Could not read request body: {}", e);
+            return Ok(error_response(StatusCode::BAD_REQUEST, "Could not read request body"));
         }
     };
 
@@ -3225,7 +3225,7 @@ async fn handle_request(
                             || lower.contains("account_deactivated")
                             || lower.contains("deactivated_workspace");
                         if is_deactivated {
-                            println!("[Proxy] Server 返回 402 deactivated，尝试本地账号回退");
+                            println!("[Proxy] Server returned 402 deactivated; trying local fallback");
                             if let Some(resp) = try_local_fallback(
                                 &state,
                                 &method,
@@ -3248,14 +3248,14 @@ async fn handle_request(
                             }));
                     }
                     Err(e) => {
-                        eprintln!("[Proxy] 402 二次取 body 失败: {}", e);
+                        eprintln!("[Proxy] Could not read second 402 response body: {}", e);
                         // 落到下面 fall-through
                     }
                 }
             }
             Err(e) => {
                 eprintln!(
-                    "[Proxy] Server 转发失败（{}），fall through 到本地完整 401/429 处理路径",
+                    "[Proxy] Server forwarding failed ({}); using local 401/429 handling",
                     e
                 );
                 // 不再 early-return：让执行流走到下面非 client 模式的完整逻辑去
@@ -3328,7 +3328,7 @@ async fn handle_request(
         Err(e) => {
             return Ok(error_response(
                 StatusCode::BAD_GATEWAY,
-                &format!("上游连接失败: {}", e),
+                &format!("Upstream connection failed: {}", e),
             ))
         }
     };
@@ -3347,7 +3347,7 @@ async fn handle_request(
         if hard_routed {
             let resp_bytes = upstream_resp.bytes().await.unwrap_or_default();
             println!(
-                "[Proxy] Hard route 严格模式：上游 {} 原样透回，不触发切号",
+                "[Proxy] Strict hard route: forwarding upstream {} unchanged without switching",
                 status_code
             );
             return Ok(Response::builder()
@@ -3379,7 +3379,7 @@ async fn handle_request(
 
         if banned {
             println!(
-                "[Proxy] 封号检测触发（status={}），标记并切号...",
+                "[Proxy] Ban detected (status={}); marking account and switching...",
                 status_code
             );
             mark_current_banned(&state);
@@ -3412,7 +3412,7 @@ async fn handle_request(
                 })
                 .unwrap_or(false);
             if current_is_relay {
-                println!("[Proxy] 拦截到 401（Relay 账号），跳过 silent_refresh 直接试切号");
+                println!("[Proxy] Relay returned 401; skipping silent_refresh and trying account switch");
                 if let Some(resp) = try_switch_and_retry(
                     &state,
                     &method,
@@ -3437,7 +3437,7 @@ async fn handle_request(
             // 按设计：client / solo 模式下 Server 是 RT 轮换的唯一权威，本机不独自 refresh
             // —— 优先问 Server 拿 fresh token，避免和 Server 撞轮换；Server 不可达再降级本地。
             // off / server 模式下本地直接 refresh。
-            println!("[Proxy] 拦截到 401，尝试刷新 Token...");
+            println!("[Proxy] Received 401; trying token refresh...");
 
             let outcome = silent_refresh_current(&state).await;
             match outcome {
@@ -3475,16 +3475,16 @@ async fn handle_request(
                         _ => unreachable!(),
                     };
                     let log_tag = match &outcome {
-                        SilentRefreshOutcome::LoggedOut => "账号已登出/RT 被轮换".to_string(),
+                        SilentRefreshOutcome::LoggedOut => "Account logged out or refresh token rotated".to_string(),
                         SilentRefreshOutcome::NoRefreshToken => {
-                            "缺 refresh_token 无法刷新".to_string()
+                            "Cannot refresh without a refresh_token".to_string()
                         }
-                        SilentRefreshOutcome::OtherError(e) => format!("瞬时刷新失败: {}", e),
+                        SilentRefreshOutcome::OtherError(e) => format!("Temporary refresh failure: {}", e),
                         _ => unreachable!(),
                     };
                     if let Some(field) = mark_field {
                         println!(
-                            "[Proxy] silent_refresh 不可恢复（{}），标记 + 切号",
+                            "[Proxy] Unrecoverable silent_refresh ({}); marking account and switching",
                             log_tag
                         );
                         if let Ok(mut store) = state.store.lock() {
@@ -3501,7 +3501,7 @@ async fn handle_request(
                         }
                     } else {
                         println!(
-                            "[Proxy] silent_refresh 瞬时失败（{}），不标记失效，仅切号重试",
+                            "[Proxy] Temporary silent_refresh failure ({}); switching without marking invalid",
                             log_tag
                         );
                     }
@@ -3533,7 +3533,7 @@ async fn handle_request(
                 "type": "invalid_request_error",
                 "code": "all_accounts_exhausted",
                 "message": format!(
-                    "[Codex Switcher] 触发账号「{}」失效或限额，自动切号链已经试过所有可用号都失败 / 已耗尽。请打开 Codex Switcher 检查账号面板：刷新配额、重新登录失效的号、或者手动切到健康的订阅号。原上游响应已存日志。 / Triggering account \"{}\" failed; auto-switch chain exhausted all candidates.",
+                    "[Codex Switcher] Account \"{}\" failed or exhausted its quota, and no usable fallback account remains. Open Codex Switcher to refresh quotas, sign in again, or select a healthy subscription account. The original upstream response was saved in the log. Account: {}.",
                     triggering_account_name, triggering_account_name
                 ),
                 "param": null,
@@ -3541,7 +3541,7 @@ async fn handle_request(
         });
         let body_bytes = serde_json::to_vec(&friendly).unwrap_or(resp_bytes.to_vec());
         eprintln!(
-            "[Proxy] 401/403 链路完全失败，原始上游 body 前 200 字符: {}",
+            "[Proxy] 401/403 recovery exhausted; first 200 characters of upstream body: {}",
             String::from_utf8_lossy(&resp_bytes)
                 .chars()
                 .take(200)
@@ -3550,7 +3550,7 @@ async fn handle_request(
         let _ = state.app_handle.emit(
             "proxy-account-failed",
             &format!(
-                "账号「{}」401/限额耗尽，切号链失败",
+                "Account {} returned 401 or exhausted its quota; account switching failed",
                 triggering_account_name
             ),
         );
@@ -3583,14 +3583,14 @@ async fn handle_request(
     if status_code == reqwest::StatusCode::TOO_MANY_REQUESTS && is_compact_path {
         let resp_bytes = upstream_resp.bytes().await.unwrap_or_default();
         if hard_routed {
-            println!("[Proxy] Hard route 严格模式：compact 429 原样透回");
+            println!("[Proxy] Strict hard route: forwarding compact 429 unchanged");
             return Ok(Response::builder()
                 .status(429)
                 .header("content-type", "application/json")
                 .body(full_body(resp_bytes))
                 .unwrap_or_else(|_| error_response(StatusCode::TOO_MANY_REQUESTS, "429")));
         }
-        println!("[Proxy] compact 路径 429，尝试切号重试（最多 5 个号）...");
+        println!("[Proxy] Compact returned 429; retrying with up to 5 accounts...");
         mark_current_quota_depleted(&state);
         const COMPACT_MAX_SWITCH_ATTEMPTS: usize = 5;
         for attempt in 0..COMPACT_MAX_SWITCH_ATTEMPTS {
@@ -3606,7 +3606,7 @@ async fn handle_request(
             .await
             else {
                 println!(
-                    "[Proxy] compact 第 {}/{} 次切号无候选可选，停止",
+                    "[Proxy] Compact switch {}/{}: no candidates; stopping",
                     attempt + 1,
                     COMPACT_MAX_SWITCH_ATTEMPTS
                 );
@@ -3616,7 +3616,7 @@ async fn handle_request(
             let retry_status = retry_resp.status();
             if retry_status.is_success() {
                 println!(
-                    "[Proxy] compact 切号重试成功（{}），第 {} 次无损切号",
+                    "[Proxy] Compact retry succeeded ({}); seamless switch attempt {}",
                     retry_status,
                     attempt + 1
                 );
@@ -3628,7 +3628,7 @@ async fn handle_request(
             let retry_body = match retry_resp.into_body().collect().await {
                 Ok(c) => c.to_bytes(),
                 Err(e) => {
-                    eprintln!("[Proxy] compact 重试 body 读取失败: {}", e);
+                    eprintln!("[Proxy] Could not read compact retry body: {}", e);
                     Bytes::new()
                 }
             };
@@ -3637,7 +3637,7 @@ async fn handle_request(
                 .take(400)
                 .collect();
             println!(
-                "[Proxy] compact 第 {} 次切号返 {} body[0:400]={:?}",
+                "[Proxy] Compact switch {} returned {} body[0:400]={:?}",
                 attempt + 1,
                 retry_status,
                 preview
@@ -3649,7 +3649,7 @@ async fn handle_request(
                 mark_current_quota_depleted(&state);
                 if attempt + 1 < COMPACT_MAX_SWITCH_ATTEMPTS {
                     println!(
-                        "[Proxy] compact 4xx 视为该号不可用，继续试下一个号 ({}/{})",
+                        "[Proxy] Compact 4xx: account unavailable; trying next ({}/{})",
                         attempt + 2,
                         COMPACT_MAX_SWITCH_ATTEMPTS
                     );
@@ -3657,7 +3657,7 @@ async fn handle_request(
                 }
                 // 全部用完仍 4xx → 伪装 429 给 codex（避免 4xx 触发 codex 终端崩）
                 println!(
-                    "[Proxy] compact 试完 {} 个号仍 4xx，伪装 429 透回（最后一次 status={}）",
+                    "[Proxy] Compact still returned 4xx after {} accounts; returning 429 (last status={})",
                     COMPACT_MAX_SWITCH_ATTEMPTS, retry_status
                 );
                 break;
@@ -3665,7 +3665,7 @@ async fn handle_request(
 
             // 5xx 类（服务端临时） → 也透回 4xx body 让 codex 自己决定（已经能透回非 4xx）
             println!(
-                "[Proxy] compact 切号后返 {} 5xx 类，透回原响应",
+                "[Proxy] Compact returned {} server error after switching; forwarding original response",
                 retry_status
             );
             let mut builder = Response::builder().status(retry_status);
@@ -3685,7 +3685,7 @@ async fn handle_request(
     if status_code == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let resp_bytes = upstream_resp.bytes().await.unwrap_or_default();
         if hard_routed {
-            println!("[Proxy] Hard route 严格模式：429 原样透回");
+            println!("[Proxy] Strict hard route: forwarding 429 unchanged");
             return Ok(Response::builder()
                 .status(429)
                 .header("content-type", "application/json")
@@ -3696,7 +3696,7 @@ async fn handle_request(
         // 原样把 429 透回给 Spark 调用方（glance/hermes）。否则会把当前账号误判成没额度
         // 切走，连带把同账号上正常的 gpt-5.5 会话踢到没额度的号 → 任务停。
         if request_is_spark_model(&body_bytes) {
-            println!("[Proxy] Spark 模型 429（Pro 子限额耗尽），不切号，原样透回 429");
+            println!("[Proxy] Spark returned 429 (Pro sub-limit exhausted); forwarding without switching");
             return Ok(Response::builder()
                 .status(429)
                 .header("content-type", "application/json")
@@ -3704,7 +3704,7 @@ async fn handle_request(
                 .unwrap_or_else(|_| error_response(StatusCode::TOO_MANY_REQUESTS, "429")));
         }
         if current_has_luna_reserve_for_request(&state, &body_bytes) {
-            println!("[Proxy] Luna Reserve 可用，429 不切号，仅关闭本次请求");
+            println!("[Proxy] Luna Reserve available; ending 429 request without switching");
             return Ok(Response::builder()
                 .status(429)
                 .header("content-type", "application/json")
@@ -3717,7 +3717,7 @@ async fn handle_request(
             || matches_global_capacity(&body_lower);
 
         if is_capacity {
-            println!("[Proxy] HTTP 429 + body 含 capacity 关键词，同号 backoff retry...");
+            println!("[Proxy] HTTP 429 with capacity message; retrying same account with backoff...");
             // 同号 backoff retry 3 次（复用与 step 7.5 同样的逻辑思路）
             for attempt in 1..=3u64 {
                 let backoff = std::time::Duration::from_secs(2 * attempt);
@@ -3739,7 +3739,7 @@ async fn handle_request(
                 {
                     let s = retry_resp.status();
                     if s == reqwest::StatusCode::OK {
-                        println!("[Proxy] 429 capacity 同号 retry 第 {} 次成功", attempt);
+                        println!("[Proxy] 429 capacity retry {} with same account succeeded", attempt);
                         if is_sse_response(&retry_resp) {
                             let h = retry_resp.headers().clone();
                             let stream = retry_resp.bytes_stream().boxed();
@@ -3774,13 +3774,13 @@ async fn handle_request(
                     ));
                 }
             }
-            println!("[Proxy] 429 capacity 同号 retry 三次都失败，降级走切号兜底");
+            println!("[Proxy] All three 429 capacity retries failed; falling back to account switch");
             // 撑不住 → 切号兜底
         }
 
         // 走切号路径（per-account 限额 OR capacity 同号 retry 失败兜底）
         if !is_capacity {
-            println!("[Proxy] HTTP 429 (per-account 限额)，标记额度耗尽并切号...");
+            println!("[Proxy] HTTP 429 (per-account limit); marking quota exhausted and switching...");
         }
         mark_current_quota_depleted(&state);
         if let Some(resp) = dispatch_quota_switch_retry(
@@ -3825,7 +3825,7 @@ async fn handle_request(
             || body_lower.contains("slow_down");
         if is_capacity {
             println!(
-                "[Proxy] 上游 {} + 容量满，同号 backoff retry...",
+                "[Proxy] Upstream {} at capacity; retrying same account with backoff...",
                 status_code
             );
             for attempt in 1..=3u64 {
@@ -3848,7 +3848,7 @@ async fn handle_request(
                 {
                     let s = retry_resp.status();
                     if s == reqwest::StatusCode::OK {
-                        println!("[Proxy] 容量满同号 retry 第 {} 次成功", attempt);
+                        println!("[Proxy] Same-account capacity retry {} succeeded", attempt);
                         // 200 + SSE 走 bootstrap，否则透传
                         if is_sse_response(&retry_resp) {
                             let h = retry_resp.headers().clone();
@@ -3884,7 +3884,7 @@ async fn handle_request(
                     ));
                 }
             }
-            println!("[Proxy] 容量满同号 retry 三次都失败，降级走切号兜底");
+            println!("[Proxy] All three same-account capacity retries failed; falling back to account switch");
             // 撑不住 → 当 quota 路径处理（切号），最后兜底也失败再返 502
             if let Some(resp) = dispatch_quota_switch_retry(
                 &state,
@@ -3902,7 +3902,7 @@ async fn handle_request(
             // 全部失败 → 把缓冲下来的原始 5xx body 转一个 generic 502，**不带原文**
             return Ok(error_response(
                 StatusCode::BAD_GATEWAY,
-                "上游容量满且重试无果",
+                "Upstream capacity exhausted; retries failed",
             ));
         }
         // 不是容量满的 5xx → 缓冲下来的 body 透传给 codex
@@ -3926,7 +3926,7 @@ async fn handle_request(
             .take(1024)
             .collect();
         println!(
-            "[Proxy] 上游 {} {} body: {}",
+            "[Proxy] Upstream {} {} body: {}",
             status_code.as_u16(),
             upstream_url,
             preview
@@ -4030,13 +4030,13 @@ async fn try_remote_switch_and_retry(
         )
     };
     if secret.is_empty() {
-        eprintln!("[Proxy] client 模式但未配置 remote_shared_secret");
+        eprintln!("[Proxy] Client mode has no remote_shared_secret");
         return None;
     }
     let base = match crate::remote_client::resolve_base_url(&primary, &fallback).await {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("[Proxy] 解析 Server 地址失败: {}", e);
+            eprintln!("[Proxy] Could not parse server address: {}", e);
             return None;
         }
     };
@@ -4052,12 +4052,12 @@ async fn try_remote_switch_and_retry(
         {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("[Proxy] 向 Server 请求切号失败: {}", e);
+                eprintln!("[Proxy] Server account-switch request failed: {}", e);
                 return None;
             }
         };
         if outcome.exhausted {
-            eprintln!("[Proxy] Server 告知无可用账号，停止重试");
+            eprintln!("[Proxy] Server reported no available accounts; stopping retries");
             return None;
         }
         let Some(new_current) = outcome.current.clone() else {
@@ -4065,14 +4065,14 @@ async fn try_remote_switch_and_retry(
         };
         // 把 Server 的 current 同步到本机（拉 token + 写 auth.json）
         if let Err(e) = adopt_remote_current(state, &base, &secret, &new_current).await {
-            eprintln!("[Proxy] 采纳 Server current 失败: {}", e);
+            eprintln!("[Proxy] Could not adopt server current account: {}", e);
             return None;
         }
         invalidate_remote_token_cache();
         let (new_token, _) = match get_current_token(state).await {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("[Proxy] 获取新 token 失败: {}", e);
+                eprintln!("[Proxy] Could not fetch new token: {}", e);
                 return None;
             }
         };
@@ -4099,7 +4099,7 @@ async fn try_remote_switch_and_retry(
             }
             BootstrappedForward::RateLimit | BootstrappedForward::Capacity => {
                 println!(
-                    "[Proxy] 第 {} 次 Server 切号后仍限额/容量满，再试",
+                    "[Proxy] Server switch {} still rate limited or at capacity; retrying",
                     attempt + 1
                 );
                 continue;
@@ -4107,19 +4107,19 @@ async fn try_remote_switch_and_retry(
             BootstrappedForward::Unauthorized => {
                 // Server 给的 token 失效（罕见，Server 应该已经 refresh 过了）。继续 retry，
                 // 下一轮 request_switch 会让 Server 选别的号
-                println!("[Proxy] 第 {} 次 Server 切号 token 失效，再试", attempt + 1);
+                println!("[Proxy] Server switch {} returned invalid token; retrying", attempt + 1);
                 continue;
             }
             BootstrappedForward::Banned => {
                 println!(
-                    "[Proxy] 第 {} 次 Server 切号目标号疑似封号，再试",
+                    "[Proxy] Server switch {} target appears banned; retrying",
                     attempt + 1
                 );
                 // Server 那侧的封号判定由 Server 自己处理；本机继续向 Server 询问
                 continue;
             }
             BootstrappedForward::Failed(e) => {
-                eprintln!("[Proxy] 重试请求失败: {}", e);
+                eprintln!("[Proxy] Retry request failed: {}", e);
                 return None;
             }
         }
@@ -4208,7 +4208,7 @@ async fn try_switch_and_retry(
             .unwrap_or(true);
         if cur_is_relay && !allow_out {
             println!(
-                "[Proxy] current 是 Relay 且 relay_auto_switch_out=false，不自动切（{:?}）",
+                "[Proxy] Current is Relay and relay_auto_switch_out=false; not switching ({:?})",
                 reason
             );
             return None;
@@ -4218,7 +4218,7 @@ async fn try_switch_and_retry(
         match pick_next_account(state) {
             PickResult::Found { id, token } => {
                 if let Err(e) = do_switch(state, &id, reason.clone()) {
-                    eprintln!("[Proxy] 切号失败: {}", e);
+                    eprintln!("[Proxy] Account switch failed: {}", e);
                     continue;
                 }
                 // 切号到新账号 → prompt_cache_key 拼 account_id + 剥 x-codex-turn-state
@@ -4236,24 +4236,24 @@ async fn try_switch_and_retry(
                 .await
                 {
                     BootstrappedForward::Ok(resp) => {
-                        println!("[Proxy] 第 {} 次切号重试成功", attempt + 1);
+                        println!("[Proxy] Account switch retry {} succeeded", attempt + 1);
                         return Some(resp);
                     }
                     BootstrappedForward::RateLimit => {
-                        println!("[Proxy] 第 {} 次切号后仍限额（status/流内）", attempt + 1);
+                        println!("[Proxy] Switch {} still rate limited (status or stream)", attempt + 1);
                         mark_current_quota_depleted(state);
                         continue;
                     }
                     BootstrappedForward::Capacity => {
                         println!(
-                            "[Proxy] 第 {} 次切号目标号也容量满（全局过载），再试下一个",
+                            "[Proxy] Switch {} target also at global capacity; trying next",
                             attempt + 1
                         );
                         // 容量满不是该号的问题，不要 mark_quota_depleted；直接换下一个看运气
                         continue;
                     }
                     BootstrappedForward::Banned => {
-                        println!("[Proxy] 第 {} 次切号目标号疑似封号", attempt + 1);
+                        println!("[Proxy] Switch {} target appears banned", attempt + 1);
                         mark_current_banned(state);
                         continue;
                     }
@@ -4278,7 +4278,7 @@ async fn try_switch_and_retry(
                                 {
                                     BootstrappedForward::Ok(resp) => {
                                         println!(
-                                            "[Proxy] 第 {} 次切号目标号刷新后成功",
+                                            "[Proxy] Switch {} target succeeded after token refresh",
                                             attempt + 1
                                         );
                                         return Some(resp);
@@ -4286,7 +4286,7 @@ async fn try_switch_and_retry(
                                     _ => {
                                         // 刷新出新 token 仍 401 = 瞬时/跨 IP 吊销，本轮跳过不标记
                                         println!(
-                                            "[Proxy] 第 {} 次切号目标号刷新后仍 401（瞬时），跳过不标记",
+                                            "[Proxy] Switch {} target still returned temporary 401 after refresh; skipping without marking",
                                             attempt + 1
                                         );
                                         continue;
@@ -4295,7 +4295,7 @@ async fn try_switch_and_retry(
                             }
                             SilentRefreshOutcome::LoggedOut => {
                                 println!(
-                                    "[Proxy] 第 {} 次切号目标号已登出/RT 轮换，标记 is_logged_out",
+                                    "[Proxy] Switch {} target logged out or refresh token rotated; setting is_logged_out",
                                     attempt + 1
                                 );
                                 if let Ok(mut store) = state.store.lock() {
@@ -4308,7 +4308,7 @@ async fn try_switch_and_retry(
                             }
                             SilentRefreshOutcome::NoRefreshToken => {
                                 println!(
-                                    "[Proxy] 第 {} 次切号目标号缺 refresh_token，标记 is_token_invalid",
+                                    "[Proxy] Switch {} target has no refresh_token; setting is_token_invalid",
                                     attempt + 1
                                 );
                                 if let Ok(mut store) = state.store.lock() {
@@ -4321,7 +4321,7 @@ async fn try_switch_and_retry(
                             }
                             SilentRefreshOutcome::OtherError(e) => {
                                 println!(
-                                    "[Proxy] 第 {} 次切号目标号刷新瞬时失败（{}），跳过不标记",
+                                    "[Proxy] Switch {} target refresh temporarily failed ({}); skipping without marking",
                                     attempt + 1,
                                     e
                                 );
@@ -4330,7 +4330,7 @@ async fn try_switch_and_retry(
                         }
                     }
                     BootstrappedForward::Failed(e) => {
-                        eprintln!("[Proxy] 切号后转发失败: {}", e);
+                        eprintln!("[Proxy] Forwarding failed after account switch: {}", e);
                         continue;
                     }
                 }
@@ -4340,9 +4340,9 @@ async fn try_switch_and_retry(
                     let dt = chrono::DateTime::from_timestamp(ts, 0)
                         .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
                         .unwrap_or_else(|| "Unknown".to_string());
-                    format!("所有账号额度已耗尽，最早恢复：{}", dt)
+                    format!("All accounts have exhausted their quotas. Earliest reset: {}", dt)
                 } else {
-                    "所有账号额度已耗尽".to_string()
+                    "All accounts have exhausted their quotas".to_string()
                 };
                 eprintln!("[Proxy] {}", msg);
                 let _ = state.app_handle.emit("proxy-all-exhausted", &msg);
@@ -4413,11 +4413,11 @@ fn restore_current_if_flagged(state: &ProxyState, entry_id: Option<&str>) {
             .map(|a| a.name.clone())
             .unwrap_or_default();
         println!(
-            "[Proxy] 切号链失败收尾：current 是坏号 {}, 矫正回 {}",
+            "[Proxy] Switch chain failed: current account {} is unhealthy; restoring {}",
             current_id, target_id
         );
         if let Err(e) = store.switch_to(&target_id, true) {
-            eprintln!("[Proxy] 收尾矫正 switch_to 失败: {}", e);
+            eprintln!("[Proxy] Recovery account switch failed: {}", e);
         } else {
             let _ = store.save();
             invalidate_remote_token_cache();
@@ -4427,7 +4427,7 @@ fn restore_current_if_flagged(state: &ProxyState, entry_id: Option<&str>) {
             let _ = state.app_handle.emit("accounts-updated", ());
         }
     } else {
-        eprintln!("[Proxy] 切号链失败收尾：无健康账号可恢复，current 仍指向坏号");
+        eprintln!("[Proxy] Switch chain failed: no healthy account to restore; current remains unhealthy");
     }
 }
 
@@ -4679,13 +4679,13 @@ fn write_codex_auth_respecting_anchor(
         .unwrap_or(false);
     if blocked {
         println!(
-            "[Proxy] 手机锚生效，跳过写 ~/.codex/auth.json（{} != anchor）",
+            "[Proxy] Phone anchor active; skipping ~/.codex/auth.json write ({} != anchor)",
             account_id
         );
         return;
     }
     if let Err(e) = crate::account::AccountStore::write_codex_auth_extended_expiry(auth) {
-        eprintln!("[Proxy] 写 ~/.codex/auth.json 失败: {}", e);
+        eprintln!("[Proxy] Could not write ~/.codex/auth.json: {}", e);
     }
 }
 
@@ -4756,13 +4756,13 @@ async fn forward_to_server_with_silent_retry(
 
         if is_rate_limit && attempt < max_retries {
             println!(
-                "[Proxy] silent_retry: client HTTP 响应限额，切号重试 ({}/{})",
+                "[Proxy] silent_retry: client HTTP rate limit; switching and retrying ({}/{})",
                 attempt + 1,
                 max_retries
             );
             // 调 Server /switch；失败也继续 retry（也许 Server 自己切了号了）
             if let Err(e) = call_remote_switch_silently(state).await {
-                eprintln!("[Proxy] silent_retry: /switch 调用失败: {}", e);
+                eprintln!("[Proxy] silent_retry: /switch call failed: {}", e);
             }
             // 把这次的 stream 丢掉，下一轮重 forward
             drop(stream);
@@ -4776,13 +4776,13 @@ async fn forward_to_server_with_silent_retry(
         let resp = build_stream_response_from_parts(status, headers, first_chunk, rest, None, None);
         if is_rate_limit {
             println!(
-                "[Proxy] silent_retry: max_retries={} 用完仍限额，把最后一次响应透回 codex",
+                "[Proxy] silent_retry: max_retries={} exhausted; forwarding last response to Codex",
                 max_retries
             );
         }
         return Ok(Some(resp));
     }
-    unreachable!("retry loop 总要返回")
+    unreachable!("Retry loop must return")
 }
 
 /// 调 Server /switch 让它切换 current 账号。
@@ -4812,7 +4812,7 @@ async fn call_remote_switch_silently(state: &ProxyState) -> Result<(), String> {
     .await?;
     if outcome.switched {
         println!(
-            "[Proxy] silent_retry: Server 已切到 {} ({})",
+            "[Proxy] silent_retry: server switched to {} ({})",
             outcome.name.clone().unwrap_or_else(|| "?".to_string()),
             outcome
                 .current
@@ -4821,7 +4821,7 @@ async fn call_remote_switch_silently(state: &ProxyState) -> Result<(), String> {
         );
     } else {
         println!(
-            "[Proxy] silent_retry: Server switch returned switched=false（可能全部 exhausted）"
+            "[Proxy] silent_retry: server returned switched=false (all accounts may be exhausted)"
         );
     }
     Ok(())
@@ -4841,13 +4841,13 @@ async fn try_local_fallback(
     session_key: Option<&str>,
 ) -> Option<Response<ProxyBody>> {
     let PickResult::Found { id, token } = pick_next_account(state) else {
-        eprintln!("[Proxy] 本地回退失败：无可用账号");
+        eprintln!("[Proxy] Local fallback failed: no available accounts");
         return None;
     };
 
     // 把本机 current 切到回退账号（也顺便写 auth.json 以便 UI/其它进程感知）
     if let Err(e) = do_switch(state, &id, SwitchReason::RemoteFallback) {
-        eprintln!("[Proxy] 本地回退切号失败: {}", e);
+        eprintln!("[Proxy] Local fallback account switch failed: {}", e);
         return None;
     }
 
@@ -4872,21 +4872,21 @@ async fn try_local_fallback(
     .await
     {
         BootstrappedForward::Ok(resp) => {
-            println!("[Proxy] 本地回退转发成功");
+            println!("[Proxy] Local fallback forwarding succeeded");
             Some(resp)
         }
         BootstrappedForward::RateLimit => {
             // 回退账号也限额：交回 None 让上层报错（None 时 Server 路径会返回 Server 的 402/原错误）
-            println!("[Proxy] 本地回退账号也已限额");
+            println!("[Proxy] Local fallback account is also rate limited");
             mark_current_quota_depleted(state);
             None
         }
         BootstrappedForward::Capacity => {
-            println!("[Proxy] 本地回退碰到全局容量满（不是单号问题）");
+            println!("[Proxy] Local fallback reached global capacity (not an account-specific issue)");
             None
         }
         BootstrappedForward::Banned => {
-            println!("[Proxy] 本地回退账号疑似封号");
+            println!("[Proxy] Local fallback account appears banned");
             mark_current_banned(state);
             None
         }
@@ -4908,17 +4908,17 @@ async fn try_local_fallback(
                     .await
                     {
                         BootstrappedForward::Ok(resp) => {
-                            println!("[Proxy] 本地回退账号刷新后转发成功");
+                            println!("[Proxy] Local fallback forwarding succeeded after token refresh");
                             Some(resp)
                         }
                         _ => {
-                            println!("[Proxy] 本地回退账号刷新后仍 401（瞬时），不标记");
+                            println!("[Proxy] Local fallback still returned temporary 401 after refresh; not marking account");
                             None
                         }
                     }
                 }
                 SilentRefreshOutcome::LoggedOut => {
-                    println!("[Proxy] 本地回退账号已登出/RT 轮换，标记 is_logged_out");
+                    println!("[Proxy] Local fallback account logged out or refresh token rotated; setting is_logged_out");
                     if let Ok(mut store) = state.store.lock() {
                         if let Some(acc) = store.accounts.get_mut(&id) {
                             acc.is_logged_out = true;
@@ -4928,7 +4928,7 @@ async fn try_local_fallback(
                     None
                 }
                 SilentRefreshOutcome::NoRefreshToken => {
-                    println!("[Proxy] 本地回退账号缺 refresh_token，标记 is_token_invalid");
+                    println!("[Proxy] Local fallback account has no refresh_token; setting is_token_invalid");
                     if let Ok(mut store) = state.store.lock() {
                         if let Some(acc) = store.accounts.get_mut(&id) {
                             acc.is_token_invalid = true;
@@ -4938,13 +4938,13 @@ async fn try_local_fallback(
                     None
                 }
                 SilentRefreshOutcome::OtherError(e) => {
-                    println!("[Proxy] 本地回退账号刷新瞬时失败（{}），不标记", e);
+                    println!("[Proxy] Local fallback refresh temporarily failed ({}); not marking account", e);
                     None
                 }
             }
         }
         BootstrappedForward::Failed(e) => {
-            eprintln!("[Proxy] 本地回退转发失败: {}", e);
+            eprintln!("[Proxy] Local fallback forwarding failed: {}", e);
             None
         }
     }
@@ -5020,7 +5020,7 @@ enum SseBootstrap {
     RateLimitInStream,
     /// 流前缀里检测到 global 容量满事件 → 同号 backoff retry，不切号
     CapacityInStream,
-    /// 流前缀里检测到封号事件 → 切号重发
+    /// 流前缀里Account ban detected事件 → 切号重发
     BannedInStream,
 }
 
@@ -5281,7 +5281,7 @@ async fn dispatch_quota_switch_retry(
             // 已经有"原请求 Server 不可达时 fall through 本地直发"的逻辑，限额后的切号
             // 重试也应该走同样的本地兜底，否则用户就会看到原始 429 body（"hit your usage
             // limit"）而代理静默不切。
-            println!("[Proxy] client 远端切号无果，降级本地 try_switch_and_retry 兜底");
+            println!("[Proxy] Remote client switching failed; falling back to local try_switch_and_retry");
             let local_result = try_switch_and_retry(
                 state,
                 method,
@@ -5668,15 +5668,15 @@ async fn bootstrap_loop_task(
                             match classify_sse_error(&tail_buf) {
                                 SseErrorClass::PerAccountLimit => {
                                     if current_has_luna_reserve_for_request(&state, &body) {
-                                        println!("[Proxy] mid-stream Luna Reserve 可用，不切号，结束本次流让 codex 重试");
+                                        println!("[Proxy] Luna Reserve available mid-stream; ending stream for Codex retry without switching");
                                         return;
                                     }
-                                    println!("[Proxy] mid-stream 检测到 per-account 限额，截断流不转发原文，codex 会自动 retry");
+                                    println!("[Proxy] Per-account limit detected mid-stream; truncating stream for automatic Codex retry");
                                     mark_current_quota_depleted(&state);
                                     return; // tx drop → client 看到 stream 意外结束 → codex retry
                                 }
                                 SseErrorClass::GlobalCapacity => {
-                                    println!("[Proxy] mid-stream 检测到 global 容量满，截断流不转发原文，codex 会自动 retry");
+                                    println!("[Proxy] Global capacity reached mid-stream; truncating stream for automatic Codex retry");
                                     return;
                                 }
                                 SseErrorClass::None => {}
@@ -5705,10 +5705,10 @@ async fn bootstrap_loop_task(
             }
             SseBootstrap::RateLimitInStream => {
                 if current_has_luna_reserve_for_request(&state, &body) {
-                    println!("[Proxy] SSE Luna Reserve 可用，不切号，结束本次流让 codex 重试");
+                    println!("[Proxy] Luna Reserve available on SSE; ending stream for Codex retry without switching");
                     return;
                 }
-                println!("[Proxy] SSE 流前缀检测到限额事件（response.failed），无损切号重发");
+                println!("[Proxy] Rate limit detected in SSE prefix (response.failed); switching and replaying request");
                 mark_current_quota_depleted(&state);
                 attempts += 1;
                 if attempts >= MAX_429_RETRIES {
@@ -5746,7 +5746,7 @@ async fn bootstrap_loop_task(
                 if capacity_attempts <= MAX_CAPACITY_RETRIES {
                     let backoff = std::time::Duration::from_secs(2 * capacity_attempts as u64);
                     println!(
-                        "[Proxy] 上游容量满（全局过载），{}s 后同号 retry ({}/{})",
+                        "[Proxy] Upstream at global capacity; retrying same account in {}s ({}/{})",
                         backoff.as_secs(),
                         capacity_attempts,
                         MAX_CAPACITY_RETRIES
@@ -5775,7 +5775,7 @@ async fn bootstrap_loop_task(
                 }
                 // 同号 retry 达到上限 → 兜底走切号
                 println!(
-                    "[Proxy] 容量满 retry 用尽 ({} 次)，降级走切号兜底",
+                    "[Proxy] Capacity retries exhausted ({} attempts); falling back to account switch",
                     MAX_CAPACITY_RETRIES
                 );
                 attempts += 1;
@@ -5808,7 +5808,7 @@ async fn bootstrap_loop_task(
                 continue;
             }
             SseBootstrap::BannedInStream => {
-                println!("[Proxy] SSE 流前缀检测到封号事件，标记并无损切号重发");
+                println!("[Proxy] Account ban detected in SSE prefix; marking account, switching, and replaying");
                 mark_current_banned(&state);
                 attempts += 1;
                 if attempts >= MAX_429_RETRIES {
@@ -5931,7 +5931,7 @@ fn dump_moderation_sample(buf: Arc<Mutex<Vec<u8>>>, hit_kw: &'static str) {
         let Some(home) = dirs::home_dir() else { return };
         let dir = home.join(".codex-switcher").join("moderation-samples");
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("[Proxy] moderation 样本目录创建失败: {}", e);
+            eprintln!("[Proxy] Could not create moderation sample directory: {}", e);
             return;
         }
         let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
@@ -5946,11 +5946,11 @@ fn dump_moderation_sample(buf: Arc<Mutex<Vec<u8>>>, hit_kw: &'static str) {
         payload.extend_from_slice(header.as_bytes());
         payload.extend_from_slice(&snapshot);
         if let Err(e) = std::fs::write(&path, &payload) {
-            eprintln!("[Proxy] moderation 样本写盘失败: {}", e);
+            eprintln!("[Proxy] Could not save moderation sample: {}", e);
             return;
         }
         println!(
-            "[Proxy] 命中审查关键词「{}」→ 样本已落盘: {}",
+            "[Proxy] Moderation keyword matched: {}; sample saved: {}",
             hit_kw,
             path.display()
         );
@@ -5990,7 +5990,7 @@ fn build_stream_response_from_parts(
     }
     let buf_clone = usage_buf.clone();
     let tracker_clone = tracker.clone();
-    // 仅 200 + SSE 才嗅探审查事件，其他状态码（4xx/5xx 错误体）跳过。
+    // 仅 200 + SSE 才嗅探审查事件，其他Status code（4xx/5xx 错误体）跳过。
     let moderation_sniff_enabled = status == reqwest::StatusCode::OK
         && headers
             .get(reqwest::header::CONTENT_TYPE)
@@ -6203,7 +6203,7 @@ async fn handle_websocket(
         };
 
         if should_switch && !(luna_reserve_requested && current_has_luna_reserve(&state)) {
-            println!("[Proxy] WebSocket 预检：当前账号无额度，尝试切号...");
+            println!("[Proxy] WebSocket preflight: current quota exhausted; trying account switch...");
             // 最多尝试 3 个候选号，查 API 确认有额度才切
             for _attempt in 0..3 {
                 if let PickResult::Found {
@@ -6288,7 +6288,7 @@ async fn handle_websocket(
                                     usage.five_hour_left > 0 && usage.weekly_left > 0
                                 }
                                 Err(e) => {
-                                    println!("[Proxy] 预检查询候选号额度失败: {}", e);
+                                    println!("[Proxy] Preflight candidate quota lookup failed: {}", e);
                                     false
                                 }
                             }
@@ -6301,16 +6301,16 @@ async fn handle_websocket(
                         if do_switch(&state, &id, SwitchReason::WebSocketPrecheck).is_ok() {
                             is_chatgpt = new_token.starts_with("eyJ");
                             token = new_token;
-                            println!("[Proxy] WebSocket 预检切号成功（已确认有额度）");
+                            println!("[Proxy] WebSocket preflight switch succeeded; quota confirmed");
                         }
                         break;
                     } else {
-                        println!("[Proxy] 候选号无额度，跳过继续找...");
+                        println!("[Proxy] Candidate has no quota; trying next...");
                         // 标记为耗尽，下次不再选
                         mark_account_quota_depleted(&state, &id);
                     }
                 } else {
-                    println!("[Proxy] 无可用候选号");
+                    println!("[Proxy] No available candidates");
                     break;
                 }
             }
@@ -6343,7 +6343,7 @@ async fn handle_websocket(
             Err(e) => {
                 return Ok(error_response(
                     StatusCode::BAD_GATEWAY,
-                    &format!("WebSocket 请求构建失败: {}", e),
+                    &format!("Could not build WebSocket request: {}", e),
                 ))
             }
         };
@@ -6377,7 +6377,7 @@ async fn handle_websocket(
         chatgpt_account_id.as_deref(),
     );
 
-    // 3. 连接上游 WebSocket（认证失败时自动切号重连）
+    // 3. 连接上游 WebSocket（认证失败时Automatic account switch重连）
     let connect_result = tokio_tungstenite::connect_async(upstream_req).await;
 
     let (upstream_ws, upstream_handshake_resp) = match connect_result {
@@ -6440,7 +6440,7 @@ async fn handle_websocket(
 
             // ───── 1) 全局容量满 → 同号 backoff retry，绝不切号 ─────
             if is_global_capacity && !is_per_account_limit {
-                println!("[Proxy] WebSocket 握手被上游拒绝（容量满），同号 backoff retry...");
+                println!("[Proxy] Upstream rejected WebSocket handshake at capacity; retrying same account with backoff...");
                 let mut same_account_retry = None;
                 for attempt in 1..=3u64 {
                     let backoff = std::time::Duration::from_secs(2 * attempt);
@@ -6485,7 +6485,7 @@ async fn handle_websocket(
                             chatgpt_account_id.as_deref(),
                         );
                         if let Ok(c) = tokio_tungstenite::connect_async(r).await {
-                            println!("[Proxy] 容量满同号 retry 第 {} 次成功", attempt);
+                            println!("[Proxy] Same-account capacity retry {} succeeded", attempt);
                             same_account_retry = Some(c);
                             break;
                         }
@@ -6495,15 +6495,15 @@ async fn handle_websocket(
                     conn
                 } else {
                     // 容量满是上游全局问题，切号也撞同样错且烧账号 → 不切号，直接报错让 codex 重连
-                    println!("[Proxy] 容量满同号 retry 三次都失败，不切号，返回错误");
+                    println!("[Proxy] All three same-account capacity retries failed; returning error without switching");
                     return Ok(error_response(
                         StatusCode::BAD_GATEWAY,
-                        "上游容量满，已同号重试无果",
+                        "Upstream capacity exhausted; retries with the same account failed",
                     ));
                 }
             } else if is_per_account_limit {
                 // ───── 2) 明确 per-account 限额 → 切号（唯一允许切号的情况）─────
-                println!("[Proxy] WebSocket 握手命中 per-account 限额，标记当前号耗尽并切号...");
+                println!("[Proxy] WebSocket handshake hit per-account limit; marking exhausted and switching...");
                 mark_current_quota_depleted(&state);
 
                 // 最多试 3 个号。注意：只有候选号自己也回 per-account 限额才标它耗尽 + 继续换；
@@ -6525,7 +6525,7 @@ async fn handle_websocket(
                     };
                     match tokio_tungstenite::connect_async(r).await {
                         Ok(c) => {
-                            println!("[Proxy] WebSocket 切号重连成功（{}）", id);
+                            println!("[Proxy] WebSocket reconnected after account switch ({})", id);
                             retry_conn = Some(c);
                             break;
                         }
@@ -6535,13 +6535,13 @@ async fn handle_websocket(
                                 || PER_ACCOUNT_LIMIT_KEYWORDS.iter().any(|kw| e2l.contains(kw));
                             if e2_is_limit {
                                 // 这个号也确实满了 → 标耗尽，换下一个
-                                println!("[Proxy] 切到 {} 仍 per-account 限额，标耗尽换下一个", id);
+                                println!("[Proxy] Account {} still rate limited; marking exhausted and trying next", id);
                                 mark_current_quota_depleted(&state);
                                 continue;
                             }
                             // 网络层 / 其它非额度错误 → 不是号的问题，停止切号、不污染号池
                             println!(
-                                "[Proxy] 切到 {} 后非额度错误（{}），停止切号（不标耗尽）",
+                                "[Proxy] Account {} returned non-quota error ({}); stopping switches without marking exhausted",
                                 id, e2
                             );
                             break;
@@ -6554,14 +6554,14 @@ async fn handle_websocket(
                     None => {
                         return Ok(error_response(
                             StatusCode::BAD_GATEWAY,
-                            "per-account 限额切号后仍无可用账号",
+                            "No account available after switching away from a rate-limited account",
                         ));
                     }
                 }
             } else if is_auth_err {
                 // ───── 3) auth（401/403）→ 原地刷新当前账号 token，不切号 ─────
                 println!(
-                    "[Proxy] WebSocket 握手 401/403，原地 silent_refresh 当前账号（不切号）..."
+                    "[Proxy] WebSocket handshake returned 401/403; silently refreshing current account without switching..."
                 );
                 match silent_refresh_current(&state).await {
                     SilentRefreshOutcome::Refreshed(new_tok) => {
@@ -6572,14 +6572,14 @@ async fn handle_websocket(
                                 Err(e2) => {
                                     return Ok(error_response(
                                         StatusCode::BAD_GATEWAY,
-                                        &format!("刷新后 WebSocket 仍连接失败: {}", e2),
+                                        &format!("WebSocket connection still failed after token refresh: {}", e2),
                                     ));
                                 }
                             },
                             None => {
                                 return Ok(error_response(
                                     StatusCode::BAD_GATEWAY,
-                                    "刷新后 WebSocket 请求构建失败",
+                                    "Could not build WebSocket request after token refresh",
                                 ));
                             }
                         }
@@ -6589,25 +6589,25 @@ async fn handle_websocket(
                         // 报错让 codex 自己重连；真要换号交给用户或 HTTP 路径决策
                         return Ok(error_response(
                             StatusCode::BAD_GATEWAY,
-                            "WebSocket 认证失败（已尝试刷新当前账号，未切号）",
+                            "WebSocket authentication failed after refreshing the current account; account was not switched",
                         ));
                     }
                 }
             } else {
                 // ───── 4) 纯网络层 / 502 / 504 / 未知 → 不切号，直接返回让 codex 重连 ─────
                 eprintln!(
-                    "[Proxy] WebSocket 上游连接失败（网络层/非额度，不切号）: {}",
+                    "[Proxy] WebSocket upstream connection failed (network or non-quota error; not switching): {}",
                     e
                 );
                 return Ok(error_response(
                     StatusCode::BAD_GATEWAY,
-                    "WebSocket 上游连接失败",
+                    "WebSocket upstream connection failed",
                 ));
             }
         }
     };
 
-    println!("[Proxy] WebSocket 上游已连接");
+    println!("[Proxy] WebSocket upstream connected");
 
     // 4. 计算 Sec-WebSocket-Accept 回复客户端
     let ws_key = req
@@ -6669,7 +6669,7 @@ async fn handle_websocket(
                 )
                 .await;
 
-                println!("[Proxy] WebSocket 客户端已升级，开始桥接");
+                println!("[Proxy] WebSocket client upgraded; starting bridge");
 
                 // 检查是否有待注入的切号通知消息
                 let inject_text = PENDING_INJECT_MSG.lock().ok().and_then(|mut m| m.take());
@@ -6683,13 +6683,13 @@ async fn handle_websocket(
                         tungstenite::Message::Text(inject_json.to_string().into()),
                     )
                     .await;
-                    println!("[Proxy] 已注入切号通知到 WebSocket");
+                    println!("[Proxy] Account switch notification injected into WebSocket");
                 }
 
                 bridge_websockets(client_ws, upstream_ws, disconnect, state, codex_desktop, ws_account_id, activity_guard).await;
-                println!("[Proxy] WebSocket 连接已关闭");
+                println!("[Proxy] WebSocket connection closed");
             }
-            Err(e) => eprintln!("[Proxy] WebSocket upgrade 失败: {}", e),
+            Err(e) => eprintln!("[Proxy] WebSocket upgrade failed: {}", e),
         }
     });
 
@@ -6879,7 +6879,7 @@ fn detect_ws_rate_limit(msg: &tungstenite::Message) -> bool {
                     || inner_msg_lower.contains("hit your usage limit");
 
                 if code_match || msg_match {
-                    println!("[Proxy] WS 限额: type={} code={}", msg_type, inner_code);
+                    println!("[Proxy] WS rate limit: type={} code={}", msg_type, inner_code);
                     return true;
                 }
 
@@ -6887,7 +6887,7 @@ fn detect_ws_rate_limit(msg: &tungstenite::Message) -> bool {
                 // → 透传给 codex 让它按错误自己处理，不要切号 + 关 WS
                 let preview: String = inner_msg.chars().take(120).collect();
                 println!(
-                    "[Proxy] WS 非限额错误（type={} code={} msg={:?}），透传不切号",
+                    "[Proxy] WS non-quota error (type={} code={} msg={:?}); forwarding without switching",
                     msg_type, inner_code, preview
                 );
                 return false;
@@ -6903,7 +6903,7 @@ fn detect_ws_rate_limit(msg: &tungstenite::Message) -> bool {
                 .unwrap_or(false);
             let outer_error_real = val.get("error").map(|e| !e.is_null()).unwrap_or(false);
             if response_error_real || outer_error_real {
-                println!("[Proxy] WS 限额: 有 error 字段");
+                println!("[Proxy] WS rate limit: error field present");
                 return true;
             }
 
@@ -6916,7 +6916,7 @@ fn detect_ws_rate_limit(msg: &tungstenite::Message) -> bool {
             return false;
         }
 
-        // JSON 解析失败时才走文本兜底（极少见：上游发了非 JSON 文本帧）
+        // Could not parse JSON时才走文本兜底（极少见：上游发了非 JSON 文本帧）
         // 注意：server_is_overloaded 才是 codex 真正认的（有 _is_），不是 server_overloaded
         if lower.contains("server_is_overloaded")
             || lower.contains("slow_down")
@@ -6930,7 +6930,7 @@ fn detect_ws_rate_limit(msg: &tungstenite::Message) -> bool {
             || lower.contains("try a different model")
             || lower.contains("model overloaded")
         {
-            println!("[Proxy] WS 限额/容量满: 非 JSON 文本兜底匹配");
+            println!("[Proxy] WS rate limit or capacity: non-JSON text fallback match");
             return true;
         }
     }
@@ -7130,12 +7130,12 @@ async fn bridge_websockets<S1, S2>(
                     let cnt = c2u_count_b.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if cnt == 1 {
                         println!(
-                            "[Proxy] WS bridge: 首帧 client→upstream ({})",
+                            "[Proxy] WS bridge: first client→upstream frame ({})",
                             describe_ws_msg(&msg)
                         );
                     }
                     if msg.is_close() {
-                        println!("[Proxy] WS bridge: client 发送 Close → 转发 upstream");
+                        println!("[Proxy] WS bridge: forwarding client Close upstream");
                         let _ = upstream_write.send(msg).await;
                         break;
                     }
@@ -7169,7 +7169,7 @@ async fn bridge_websockets<S1, S2>(
                         }
                     }
                     if let Err(e) = upstream_write.send(msg).await {
-                        println!("[Proxy] WS bridge: upstream_write.send 失败: {}", e);
+                        println!("[Proxy] WS bridge: upstream_write.send failed: {}", e);
                         break;
                     }
                 }
@@ -7210,7 +7210,7 @@ async fn bridge_websockets<S1, S2>(
                     let cnt = u2c_count_b.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     if cnt == 1 {
                         println!(
-                            "[Proxy] WS bridge: 首帧 upstream→client ({})",
+                            "[Proxy] WS bridge: first upstream→client frame ({})",
                             describe_ws_msg(&msg)
                         );
                     }
@@ -7251,19 +7251,19 @@ async fn bridge_websockets<S1, S2>(
                         let is_capacity_only = ws_is_global_capacity_only(&msg);
                         if is_capacity_only {
                             println!(
-                                "[Proxy] WebSocket 上游容量满（全局过载），原样透传错误后关 WS，不切号"
+                                "[Proxy] WebSocket upstream at global capacity; forwarding error and closing without switching"
                             );
                             // `remote_compaction_v2` 依赖原始 error.code 判断这是可重试的上游
                             // 过载。必须先发 error frame，再发 Close；不能静默截断。
                             if let Err(e) = client_write.send(msg).await {
-                                println!("[Proxy] WS 容量错误帧透传失败: {}", e);
+                                println!("[Proxy] Could not forward WS capacity error frame: {}", e);
                             }
                             forwarded_terminal_error = true;
                         } else if ws_is_spark_r.load(std::sync::atomic::Ordering::Relaxed) {
                             // Spark 模型 429 = Pro 子限额耗尽，与基础额度无关：不切号、不标耗尽，
                             // 只关这条 Spark WS，别把同账号上正常的 gpt-5.5 会话踢走。
                             println!(
-                                "[Proxy] WebSocket Spark 模型 429（Pro 子限额耗尽），不切号，仅关此 Spark WS"
+                                "[Proxy] WebSocket Spark 429 (Pro sub-limit exhausted); closing this Spark WS without switching"
                             );
                         } else if ws_is_luna_reserve_r.load(std::sync::atomic::Ordering::Relaxed)
                             && current_has_luna_reserve(&state_clone)
@@ -7278,9 +7278,9 @@ async fn bridge_websockets<S1, S2>(
                                 let _ =
                                     do_switch(&state_clone, &id, SwitchReason::WebSocketRateLimit);
                             }
-                            println!("[Proxy] WebSocket Luna Reserve 已耗尽，切号并关闭此 WS");
+                            println!("[Proxy] WebSocket Luna Reserve exhausted; switching and closing this WS");
                         } else {
-                            println!("[Proxy] WebSocket 单号限额，静默切号 + 关 WS");
+                            println!("[Proxy] WebSocket per-account limit; switching silently and closing WS");
                             mark_current_quota_depleted(&state_clone);
                             if let PickResult::Found { id, .. } = pick_next_account(&state_clone) {
                                 let _ =
@@ -7294,7 +7294,7 @@ async fn bridge_websockets<S1, S2>(
                     // 检测封号
                     if detect_ws_banned(&msg) {
                         println!(
-                            "[Proxy] WebSocket 检测到封号，静默切号 + 关 WS（不透回 codex）..."
+                            "[Proxy] WebSocket account ban detected; silently switching and closing WS without forwarding to Codex..."
                         );
                         mark_current_banned(&state_clone);
                         if let PickResult::Found { id, .. } = pick_next_account(&state_clone) {
@@ -7353,14 +7353,14 @@ async fn bridge_websockets<S1, S2>(
 
                     if msg.is_close() {
                         if let tungstenite::Message::Close(ref cf) = msg {
-                            println!("[Proxy] WS bridge: upstream 发送 Close: {:?}", cf);
+                            println!("[Proxy] WS bridge: upstream sent Close: {:?}", cf);
                         }
                         let _ = client_write.send(msg).await;
                         break;
                     }
 
                     if let Err(e) = client_write.send(msg).await {
-                        println!("[Proxy] WS bridge: client_write.send 失败: {}", e);
+                        println!("[Proxy] WS bridge: client_write.send failed: {}", e);
                         break;
                     }
                 }
@@ -7395,8 +7395,8 @@ async fn bridge_websockets<S1, S2>(
             });
             let text = synthetic.to_string();
             println!(
-                "[Proxy] WS bridge: upstream 中途断（u→c={} 帧 rid={}），\
-                 合成 response.completed 防止 codex 全量 retry 烧 token",
+                "[Proxy] WS bridge: upstream disconnected mid-stream (u→c={} frames rid={});\
+                 Synthesizing response.completed to avoid a full Codex retry and excess token usage",
                 frames, rid
             );
             let _ = client_write
@@ -7405,10 +7405,10 @@ async fn bridge_websockets<S1, S2>(
             // 主动发 Close 让 codex 干净收尾（不会 reconnect）
             let _ = client_write.send(tungstenite::Message::Close(None)).await;
         } else if forwarded_terminal_error {
-            println!("[Proxy] WS bridge: 已透传上游 terminal error，不合成 response.completed");
+            println!("[Proxy] WS bridge: upstream terminal error forwarded; not synthesizing response.completed");
         } else if !saw_completed {
             println!(
-                "[Proxy] WS bridge: upstream 中途断（u→c={} 帧 has_fn_call={} → 不合成，codex 会 retry）",
+                "[Proxy] WS bridge: upstream disconnected (u→c={} frames has_fn_call={}); not synthesizing; Codex will retry",
                 frames, has_function_call
             );
         }
@@ -7417,21 +7417,21 @@ async fn bridge_websockets<S1, S2>(
     tokio::select! {
         _ = client_to_upstream => {
             println!(
-                "[Proxy] WS bridge 退出: client_to_upstream（c→u={} u→c={}）",
+                "[Proxy] WS bridge exited: client_to_upstream (c→u={} u→c={})",
                 c2u_count.load(std::sync::atomic::Ordering::Relaxed),
                 u2c_count.load(std::sync::atomic::Ordering::Relaxed)
             );
         },
         _ = upstream_to_client => {
             println!(
-                "[Proxy] WS bridge 退出: upstream_to_client（c→u={} u→c={}）",
+                "[Proxy] WS bridge exited: upstream_to_client (c→u={} u→c={})",
                 c2u_count.load(std::sync::atomic::Ordering::Relaxed),
                 u2c_count.load(std::sync::atomic::Ordering::Relaxed)
             );
         },
         _ = disconnect.notified() => {
             println!(
-                "[Proxy] WS bridge 退出: disconnect notified（c→u={} u→c={}）",
+                "[Proxy] WS bridge exited: disconnect notified (c→u={} u→c={})",
                 c2u_count.load(std::sync::atomic::Ordering::Relaxed),
                 u2c_count.load(std::sync::atomic::Ordering::Relaxed)
             );
@@ -7796,7 +7796,7 @@ fn normalize_chat_completions_error(
                 "provider_hint_added"
             };
             eprintln!(
-                "[Proxy] 归一化上游错误 {} → {} ({}{})",
+                "[Proxy] Normalized upstream error {} → {} ({}{})",
                 status.as_u16(),
                 new_status.as_u16(),
                 reason,
@@ -7840,7 +7840,7 @@ async fn handle_chat_completions_relay_websocket(
         let upgraded = match on_upgrade.await {
             Ok(u) => u,
             Err(e) => {
-                eprintln!("[Proxy] chat relay WS upgrade 失败: {}", e);
+                eprintln!("[Proxy] Chat relay WS upgrade failed: {}", e);
                 return;
             }
         };
@@ -7851,7 +7851,7 @@ async fn handle_chat_completions_relay_websocket(
             None,
         )
         .await;
-        println!("[Proxy] chat_completions Relay WS 适配器已连接");
+        println!("[Proxy] chat_completions Relay WS adapter connected");
         {
             let _ = std::fs::OpenOptions::new()
                 .create(true)
@@ -7867,7 +7867,7 @@ async fn handle_chat_completions_relay_websocket(
             let next_msg = tokio::select! {
                 m = client_ws.next() => m,
                 _ = disconnect.notified() => {
-                    println!("[Proxy] chat_completions Relay WS 收到 ws_disconnect，主动关闭让 codex 重连");
+                    println!("[Proxy] chat_completions Relay WS received ws_disconnect; closing for Codex reconnect");
                     let _ = client_ws
                         .send(tungstenite::Message::Close(None))
                         .await;
@@ -7880,7 +7880,7 @@ async fn handle_chat_completions_relay_websocket(
             let msg = match msg {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("[Proxy] chat relay WS 读取失败: {}", e);
+                    eprintln!("[Proxy] Chat relay WS read failed: {}", e);
                     break;
                 }
             };
@@ -7893,7 +7893,7 @@ async fn handle_chat_completions_relay_websocket(
                 tungstenite::Message::Close(c) => format!("Close({:?})", c),
                 tungstenite::Message::Frame(_) => "Frame".to_string(),
             };
-            println!("[Proxy] chat relay WS 收到 client msg: {}", kind);
+            println!("[Proxy] Chat relay WS received client message: {}", kind);
             match msg {
                 tungstenite::Message::Text(text) => {
                     println!(
@@ -7909,7 +7909,7 @@ async fn handle_chat_completions_relay_websocket(
                     )
                     .await
                     {
-                        eprintln!("[Proxy] chat relay WS handler 返错: {}", e);
+                        eprintln!("[Proxy] Chat relay WS handler returned error: {}", e);
                         let err_evt = serde_json::json!({
                             "type": "error",
                             "error": {
@@ -7933,7 +7933,7 @@ async fn handle_chat_completions_relay_websocket(
                 _ => {}
             }
         }
-        println!("[Proxy] chat_completions Relay WS 适配器已关闭");
+        println!("[Proxy] chat_completions Relay WS adapter closed");
     });
 
     Ok(response)
@@ -7953,7 +7953,7 @@ where
         serde_json::from_str(text).map_err(|e| format!("invalid websocket json: {}", e))?;
     let event_type = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if event_type != "response.create" {
-        println!("[Proxy] chat relay WS 忽略客户端事件 type={}", event_type);
+        println!("[Proxy] Chat relay WS ignoring client event type={}", event_type);
         return Ok(());
     }
 
@@ -7989,7 +7989,7 @@ where
             .map_err(|e| format!("Translator request processing failed: {}", e))?;
 
     eprintln!(
-        "[Proxy] chat relay WS 翻译后 body 前200字符: {}",
+        "[Proxy] Chat relay WS translated body, first 200 characters: {}",
         String::from_utf8_lossy(&chat_body[..chat_body.len().min(200)])
     );
 
@@ -8171,7 +8171,7 @@ async fn handle_chat_completions_relay(
             .header("content-type", "application/json")
             .body(full_body(Bytes::from(body)))
             .unwrap_or_else(|_| {
-                error_response(StatusCode::INTERNAL_SERVER_ERROR, "models 响应构建失败")
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, "Could not build models response")
             });
     }
 
@@ -8179,7 +8179,7 @@ async fn handle_chat_completions_relay(
     let is_responses_call = path_lc == "/v1/responses" || path_lc.ends_with("/responses");
     let base = match relay.base_url.as_deref() {
         Some(b) if !b.is_empty() => b,
-        _ => return error_response(StatusCode::SERVICE_UNAVAILABLE, "Relay base_url 未配置"),
+        _ => return error_response(StatusCode::SERVICE_UNAVAILABLE, "Relay base_url is not configured"),
     };
 
     if !is_responses_call {
@@ -8191,7 +8191,7 @@ async fn handle_chat_completions_relay(
             .and_then(|u| u.host_str().map(String::from))
         {
             Some(h) => h,
-            None => return error_response(StatusCode::BAD_GATEWAY, "Relay base_url 无法解析 host"),
+            None => return error_response(StatusCode::BAD_GATEWAY, "Could not resolve host from Relay base_url"),
         };
         let base_headers = build_upstream_headers(&req_headers, &host);
         let token = relay.api_key.clone().unwrap_or_default();
@@ -8207,7 +8207,7 @@ async fn handle_chat_completions_relay(
         {
             Ok(resp) => return build_stream_response(resp, Some(state.tracker.clone()), None),
             Err(e) => {
-                return error_response(StatusCode::BAD_GATEWAY, &format!("上游连接失败: {}", e))
+                return error_response(StatusCode::BAD_GATEWAY, &format!("Upstream connection failed: {}", e))
             }
         }
     }
@@ -8233,7 +8233,7 @@ async fn handle_chat_completions_relay(
     // 翻译请求体
     if body_bytes.is_empty() {
         eprintln!(
-            "[Proxy] relay translate 收到空 body | method={} path={} headers.content_type={:?} content_length={:?}",
+            "[Proxy] Relay translator received empty body | method={} path={} headers.content_type={:?} content_length={:?}",
             method,
             path_and_query,
             req_headers.get(hyper::header::CONTENT_TYPE),
@@ -8254,7 +8254,7 @@ async fn handle_chat_completions_relay(
             Ok(out) => Bytes::from(out),
             Err(e) => {
                 eprintln!(
-                    "[Proxy] relay translate zstd 解压失败: {} body_len={}",
+                    "[Proxy] Relay translator zstd decompression failed: {} body_len={}",
                     e,
                     body_bytes.len()
                 );
@@ -8272,7 +8272,7 @@ async fn handle_chat_completions_relay(
                 Ok(_) => Bytes::from(out),
                 Err(e) => {
                     eprintln!(
-                        "[Proxy] relay translate gzip 解压失败: {} body_len={}",
+                        "[Proxy] Relay translator gzip decompression failed: {} body_len={}",
                         e,
                         body_bytes.len()
                     );
@@ -8290,7 +8290,7 @@ async fn handle_chat_completions_relay(
             match decoder.read_to_end(&mut out) {
                 Ok(_) => Bytes::from(out),
                 Err(e) => {
-                    eprintln!("[Proxy] relay translate deflate 解压失败: {}", e);
+                    eprintln!("[Proxy] Relay translator deflate decompression failed: {}", e);
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         &format!("translator: deflate decompress failed: {}", e),
@@ -8301,7 +8301,7 @@ async fn handle_chat_completions_relay(
         _ => body_bytes.clone(),
     };
     // codex CLI 0.130+ 把 body 用 zstd 压缩 → 顶层 rewrite_model_in_body 那次没改成
-    // （它在解压之前跑，JSON 解析失败原样返回）。这里解压后必须再 rewrite 一次，
+    // （它在解压之前跑，Could not parse JSON原样返回）。这里解压后必须再 rewrite 一次，
     // 否则上游会收到 codex 的 gpt-5.5 / gpt-5-codex 报"模型不存在"。
     let body_for_translate = rewrite_model_in_body(
         &body_for_translate,
@@ -8318,7 +8318,7 @@ async fn handle_chat_completions_relay(
             let head_len = body_for_translate.len().min(160);
             let head_str = String::from_utf8_lossy(&body_for_translate[..head_len]);
             eprintln!(
-                    "[Proxy] relay translate 请求失败: {} | method={} path={} encoding={:?} body_len={} body_head={:?}",
+                    "[Proxy] Relay translator request failed: {} | method={} path={} encoding={:?} body_len={} body_head={:?}",
                     e,
                     method,
                     path_and_query,
@@ -8328,14 +8328,14 @@ async fn handle_chat_completions_relay(
                 );
             return error_response(
                 StatusCode::BAD_REQUEST,
-                &format!("translator 请求处理失败: {}", e),
+                &format!("Translator could not process request: {}", e),
             );
         }
     };
 
     let (upstream_url, upstream_host) = match build_chat_completions_url(base) {
         Some(x) => x,
-        None => return error_response(StatusCode::BAD_GATEWAY, "Relay base_url 解析失败"),
+        None => return error_response(StatusCode::BAD_GATEWAY, "Could not parse Relay base_url"),
     };
     crate::provider_quirks::preprocess_chat_body(
         crate::provider_quirks::detect_provider(Some(base)),
@@ -8408,7 +8408,7 @@ async fn handle_chat_completions_relay(
         Err(e) => {
             return error_response(
                 StatusCode::BAD_GATEWAY,
-                &format!("relay 上游连接失败: {}", e),
+                &format!("relay Upstream connection failed: {}", e),
             )
         }
     };
@@ -8418,7 +8418,7 @@ async fn handle_chat_completions_relay(
         let bytes = upstream_resp.bytes().await.unwrap_or_default();
         let preview: String = String::from_utf8_lossy(&bytes).chars().take(512).collect();
         eprintln!(
-            "[Proxy] relay 上游 {} {} body: {}",
+            "[Proxy] Relay upstream {} {} body: {}",
             status.as_u16(),
             upstream_url,
             preview
@@ -8446,18 +8446,18 @@ async fn handle_chat_completions_relay(
                     .header("content-type", "application/json")
                     .body(full_body(Bytes::from(out)))
                     .unwrap_or_else(|_| {
-                        error_response(StatusCode::INTERNAL_SERVER_ERROR, "sync 响应构建失败")
+                        error_response(StatusCode::INTERNAL_SERVER_ERROR, "Could not build synchronous response")
                     });
             }
             Err(e) => {
-                eprintln!("[Proxy] relay sync 翻译失败: {}", e);
+                eprintln!("[Proxy] Relay synchronous translation failed: {}", e);
                 // 翻译失败 → 透传原 chat 响应（codex 端可能不认识，但起码有信号）
                 return Response::builder()
                     .status(200)
                     .header("content-type", "application/json")
                     .body(full_body(bytes))
                     .unwrap_or_else(|_| {
-                        error_response(StatusCode::INTERNAL_SERVER_ERROR, "sync 透传失败")
+                        error_response(StatusCode::INTERNAL_SERVER_ERROR, "Synchronous response forwarding failed")
                     });
             }
         }
@@ -8504,7 +8504,7 @@ async fn handle_chat_completions_relay(
                     }
                 }
                 Some(Err(e)) => {
-                    eprintln!("[Proxy] relay SSE 上游错误: {}", e);
+                    eprintln!("[Proxy] Relay SSE upstream error: {}", e);
                     break;
                 }
                 None => break,

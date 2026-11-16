@@ -62,7 +62,7 @@ impl std::fmt::Display for DeepLinkError {
             Self::UnsupportedAction => write!(f, "Unsupported URL action (only /v1/import is supported)"),
             Self::NotForCodex => write!(f, "Ignored ccswitch link because app != codex"),
             Self::MissingField(name) => write!(f, "Missing required field: {}", name),
-            Self::InvalidBaseUrl => write!(f, "endpoint/base_url 必须以 http:// 或 https:// 开头"),
+            Self::InvalidBaseUrl => write!(f, "endpoint/base_url must start with http:// or https://"),
             Self::InvalidApiKey => write!(f, "Invalid apiKey field"),
         }
     }
