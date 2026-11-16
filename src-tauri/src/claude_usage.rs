@@ -27,6 +27,29 @@ pub struct Usage {
     pub rate_limit_tier: Option<String>,
     pub windows: Vec<Window>,
     pub updated_at: String,
+    /// Usage credits ("extra usage"): paid usage that continues past the plan limits.
+    /// Claude has no manual window reset; this is the only way past a limit before it resets.
+    /// None = Anthropic did not report it (older saved readings too).
+    #[serde(default)]
+    pub credits: Option<Credits>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Credits {
+    /// Turned on for this subscription; usage continues after a limit is hit.
+    pub enabled: bool,
+    /// Turned on before but the spending cap for this period has been reached.
+    pub spend_limit_reached: bool,
+    /// Switched off by the account holder (as opposed to never offered).
+    pub user_disabled: bool,
+}
+
+fn credits(body: &Value) -> Option<Credits> {
+    let extra = body.get("extra_usage").filter(|v| v.is_object())?;
+    Some(Credits {
+        enabled: extra["is_enabled"] == Value::Bool(true),
+        spend_limit_reached: extra["spend_limit_reached"] == Value::Bool(true),
+        user_disabled: extra["user_disabled"] == Value::Bool(true),
+    })
 }
 type Cache = (Vec<u8>, Instant, Result<Usage, String>);
 
@@ -208,6 +231,7 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
             rate_limit_tier: oauth["rateLimitTier"].as_str().map(String::from),
             windows,
             updated_at: chrono::Utc::now().to_rfc3339(),
+            credits: credits(&body),
         };
         save_last_usage(root, &usage);
         Ok(usage)
@@ -220,6 +244,18 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credits_state_comes_only_from_reported_extra_usage() {
+        assert_eq!(credits(&serde_json::json!({})), None);
+        assert_eq!(credits(&serde_json::json!({"extra_usage": null})), None);
+        assert_eq!(credits(&serde_json::json!({"extra_usage": {"is_enabled": false, "user_disabled": true, "spend_limit_reached": false}})),
+            Some(Credits { enabled: false, spend_limit_reached: false, user_disabled: true }));
+        assert_eq!(credits(&serde_json::json!({"extra_usage": {"is_enabled": true, "spend_limit_reached": true}})),
+            Some(Credits { enabled: true, spend_limit_reached: true, user_disabled: false }));
+        // Readings saved before this field existed still load.
+        let old: Usage = serde_json::from_value(serde_json::json!({"account":"a","plan":"pro","rate_limit_tier":null,"windows":[],"updated_at":"now","session_known":true,"session_reset_at":null,"session_used_percent":0,"weekly_available":true})).unwrap();
+        assert_eq!(old.credits, None);
+    }
     #[tokio::test]
     async fn secondary_metadata_never_falls_back_to_primary_identity() {
         let home = std::env::temp_dir().join(format!("switcher-metadata-{}", uuid::Uuid::new_v4()));

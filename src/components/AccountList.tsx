@@ -69,20 +69,7 @@ function antigravityQuotaUpdatedAt(account: Account): string | undefined {
 import { useShortCountdown } from '../hooks/useCountdown';
 import './AccountList.css';
 import { ConfirmModal } from './ConfirmModal';
-
-/** Format Unix expiry seconds as local short time e.g. "07-18 00:34" */
-function fmtExpiry(ts?: number | null): string {
-    if (!ts || ts <= 0) return 'Unknown';
-    return new Date(ts * 1000).toLocaleString(undefined, {
-        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    });
-}
-
-/** Days until expiry (floor; 0 if expired; null if none) */
-function daysLeft(ts?: number | null): number | null {
-    if (!ts || ts <= 0) return null;
-    return Math.max(0, Math.floor((ts - Math.floor(Date.now() / 1000)) / 86400));
-}
+import { ResetCreditsModal, humanizeRefreshError } from './ResetCreditsModal';
 
 type AccountExpiryInfo = {
     text: string;
@@ -136,25 +123,6 @@ function primingWindowKind(account: Account): 'five_hour' | 'weekly' {
     return 'five_hour';
 }
 
-
-interface ResetCreditResult {
-    ok: boolean;
-    status_code: number;
-    code: string;
-    windows_reset: number;
-    message: string;
-    consumed_credit_id?: string | null;
-    upstream_raw: string;
-}
-
-// Manual reset credit from GET wham/rate-limit-reset-credits
-interface ResetCreditItem {
-    id: string;
-    expires_at?: number | null; // Unix seconds
-    granted_at?: number | null;
-    title: string;
-    source: string;
-}
 
 interface UsageData {
     five_hour_left: number;
@@ -221,12 +189,7 @@ export function AccountList({
     const [inviteModal, setInviteModal] = useState<{ id: string; name: string } | null>(null);
     // Launch Codex Desktop (ChatGPT) — uses ~/.codex / phone-anchor identity
     // Manual reset: badge opens modal with credits (expiry), then consume
-    const [resetModal, setResetModal] = useState<{ id: string; name: string; credits: number | null } | null>(null);
-    const resetQueryVersion = useRef(0);
-    const [resetting, setResetting] = useState(false);
-    const [resetList, setResetList] = useState<ResetCreditItem[] | null>(null);
-    const [resetListLoading, setResetListLoading] = useState(false);
-    const [resetListError, setResetListError] = useState<string | null>(null);
+    const [resetModal, setResetModal] = useState<{ id: string; name: string } | null>(null);
     // Monthly account expiry: manual; separate from OAuth expires_at.
     const [expiryEditor, setExpiryEditor] = useState<{ id: string; name: string; value: string } | null>(null);
     const [savingExpiry, setSavingExpiry] = useState(false);
@@ -328,71 +291,8 @@ export function AccountList({
         });
     };
 
-    // Click 🔄: modal lists reset credits with expiry
-    const openResetModal = async (id: string, name: string, credits: number | null) => {
-        if (resetting) return;
-        const version = ++resetQueryVersion.current;
-        setResetModal({ id, name, credits });
-        setResetList(null);
-        setResetListError(null);
-        setResetListLoading(true);
-        try {
-            const items = await invoke<ResetCreditItem[]>('list_reset_credits', { id });
-            if (version !== resetQueryVersion.current) return;
-            setResetList(items);
-        } catch (e) {
-            if (version !== resetQueryVersion.current) return;
-            setResetListError(humanizeRefreshError(String(e)));
-        } finally {
-            if (version === resetQueryVersion.current) setResetListLoading(false);
-        }
-    };
-
-    const closeResetModal = () => {
-        if (resetting) return;
-        resetQueryVersion.current++;
-        setResetModal(null);
-        setResetList(null);
-        setResetListError(null);
-    };
-
-    // Close modal after consume (bypass resetting guard while resetting is true)
-    const closeResetModalForce = () => {
-        setResetModal(null);
-        setResetList(null);
-        setResetListError(null);
-    };
-
-    const handleConsumeReset = async () => {
-        if (!resetModal || resetting || resetListLoading || resetListError || !resetList?.length) return;
-        const { id, name } = resetModal;
-        // Track list; after success find consumed credit by id
-        const listSnapshot = resetList;
-        setResetting(true);
-        try {
-            const res = await invoke<ResetCreditResult>('consume_reset_credit', { id });
-            closeResetModalForce();
-            let text = `${name}: ${res.message}`;
-            if (res.ok && res.consumed_credit_id && listSnapshot) {
-                const burned = listSnapshot.find(c => c.id === res.consumed_credit_id);
-                if (burned?.expires_at) {
-                    text = `${name}: ${res.message} (used credit expiring ${fmtExpiry(burned.expires_at)})`;
-                }
-            }
-            setPushToast({ type: res.ok ? 'success' : 'error', text });
-            // After reset (or nothing_to_reset) refresh quota and credits
-            if (res.ok || res.code === 'nothing_to_reset') {
-                await handleRefreshOne(id);
-            }
-        } catch (e) {
-            closeResetModalForce();
-            setPushToast({ type: 'error', text: `${name} reset failed: ${humanizeRefreshError(String(e))}` });
-        } finally {
-            setResetting(false);
-            setTimeout(() => setPushToast(null), 5000);
-        }
-    };
-
+    // Click 🔄: modal lists reset credits with expiry, then consumes one
+    const openResetModal = (id: string, name: string) => setResetModal({ id, name });
 
     // Initialize data
     useEffect(() => {
@@ -623,21 +523,6 @@ export function AccountList({
             setPushToast({type:'success',text:`Set ${name} as model current account (Codex / Google unchanged)`});
         }catch(error){setPushToast({type:'error',text:`Model switch failed: ${String(error)}`});}
         finally{setSwitchingIds(prev=>{const next=new Set(prev);next.delete(id);return next;});setTimeout(()=>setPushToast(null),4000);}
-    };
-
-    // Map Tauri/backend errors to readable messages.
-    const humanizeRefreshError = (raw: string): string => {
-        const s = raw.toLowerCase();
-        if (s.includes('account_banned')) return 'Account banned';
-        if (s.includes('token_invalid')) return 'Token invalid — re-login required';
-        if (s.includes('account_logged_out')) return 'Login invalid: refresh_token expired or revoked — sign in again';
-        if (s.includes('token_refresh_transient')) return 'Refresh failed: transient network/service error; account not marked invalid';
-        if (s.includes('timeout') || s.includes('timed out')) return 'Request timeout (OpenAI slow/throttled)';
-        if (s.includes('Network request failed') || s.includes('network')) return 'Network request failed — check proxy/network';
-        if (s.includes('Refresh token') || s.includes('refresh')) return 'refresh_token refresh failed';
-        if (s.includes('relay_account')) return 'For relay accounts use Relay balance refresh';
-        if (raw.length > 160) return raw.slice(0, 160) + '…';
-        return raw;
     };
 
     // Handlers
@@ -1023,7 +908,7 @@ export function AccountList({
                                         {kind === 'chatgpt_oauth' && usage?.reset_credits == null && (
                                             <button type="button" className="badge reset-credits clickable"
                                                 title="Upstream returned no reset credits — not necessarily zero. Click to query bank details."
-                                                onClick={() => openResetModal(acc.id, acc.name, null)}>
+                                                onClick={() => openResetModal(acc.id, acc.name)}>
                                                 🔄 Credits unknown
                                             </button>
                                         )}
@@ -1034,7 +919,7 @@ export function AccountList({
                                                     title={rateLimited
                                                         ? '⚡ Rate limited (quota bucket 0) — use a manual reset now for best recovery; click for details'
                                                         : 'Click to list manual reset credits (with expiry), then consume one to reset quota window'}
-                                                    onClick={() => openResetModal(acc.id, acc.name, usage.reset_credits ?? 0)}
+                                                    onClick={() => openResetModal(acc.id, acc.name)}
                                                     style={{ cursor: 'pointer' }}
                                                 >{rateLimited ? '⚡' : ''}🔄 {usage.reset_credits}</span>
                                             ) : (
@@ -1322,63 +1207,13 @@ export function AccountList({
             )}
 
             {resetModal && (
-                <div className="modal-overlay" onClick={closeResetModal}>
-                    <div className="modal-content reset-credit-modal" onClick={e => e.stopPropagation()}>
-                        <div className="modal-header">
-                            <div className="header-top">
-                                <h2>Manual reset · {resetModal.name}</h2>
-                                <button className="close-btn" onClick={closeResetModal} disabled={resetting}>×</button>
-                            </div>
-                        </div>
-                        <div className="modal-body">
-                            {resetListLoading ? (
-                                <p className="modal-tip">Loading reset credits…</p>
-                            ) : resetListError ? (
-                                <p className="modal-tip err" role="alert">Failed to load details: {resetListError}<br />Available count unknown — not necessarily zero. Retry later.</p>
-                            ) : resetList && resetList.length > 0 ? (
-                                <>
-                                    <p className="modal-tip" style={{ marginBottom: 10 }}>
-                                        <strong>{resetList.length}</strong> credit(s), sorted by expiry (earliest first). All credits are <strong>equivalent</strong>; server picks which to consume (usually earliest expiry).
-                                    </p>
-                                    <ul className="reset-credit-list">
-                                        {resetList.map((c, i) => {
-                                            const dl = daysLeft(c.expires_at);
-                                            const urgency = dl == null ? '' : dl < 3 ? 'urgent' : dl < 7 ? 'warn' : '';
-                                            return (
-                                                <li key={c.id} className={`reset-credit-row ${urgency}`}>
-                                                    <span className="rc-mark">{i === 0 ? '▸' : ''}</span>
-                                                    <span className="rc-expiry">{fmtExpiry(c.expires_at)}</span>
-                                                    <span className="rc-days">{dl == null ? '' : `${dl}d left`}</span>
-                                                    <span className="rc-source">{c.source}</span>
-                                                    {i === 0 && <span className="rc-badge">Will be used</span>}
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                    <p className="modal-tip" style={{ marginTop: 8, fontSize: 12, opacity: 0.8 }}>
-                                        Using 1 credit clears exhausted 5H / weekly window immediately; irreversible. If quota not maxed, upstream may return nothing to reset and <strong>not deduct</strong>.
-                                    </p>
-                                </>
-                            ) : (
-                                <p className="modal-tip">No manual reset credits for this account.</p>
-                            )}
-                        </div>
-                        <div className="modal-footer">
-                            <button type="button" className="btn btn-ghost" onClick={closeResetModal} disabled={resetting}>Cancel</button>
-                            <button type="button" className="btn btn-ghost"
-                                onClick={() => openResetModal(resetModal.id, resetModal.name, resetModal.credits)}
-                                disabled={resetting || resetListLoading}>Query again</button>
-                            <button
-                                type="button"
-                                className="btn btn-primary"
-                                onClick={handleConsumeReset}
-                                disabled={resetting || resetListLoading || !!resetListError || !resetList?.length}
-                            >
-                                {resetting ? 'Resetting…' : 'Reset now'}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <ResetCreditsModal id={resetModal.id} name={resetModal.name}
+                    onClose={() => setResetModal(null)}
+                    onResult={async ({ ok, text, refresh }) => {
+                        setPushToast({ type: ok ? 'success' : 'error', text });
+                        setTimeout(() => setPushToast(null), 5000);
+                        if (refresh) await handleRefreshOne(resetModal.id);
+                    }} />
             )}
 
             {cookieEditor && (

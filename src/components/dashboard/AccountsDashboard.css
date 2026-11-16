@@ -50,7 +50,7 @@
 .dash-tool:hover:not(:disabled) { color: var(--d-text); }
 
 /* Cards */
-.dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
 .dash-card { background: var(--d-panel); border: 1px solid var(--d-line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .dash-card.current { border-color: color-mix(in srgb, var(--d-ok) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-ok); }
 .dash-card.low { box-shadow: inset 3px 0 0 var(--d-bad); }
@@ -66,6 +66,12 @@
 .dash-b.peer { color: var(--d-info); border-color: color-mix(in srgb, var(--d-info) 45%, transparent); }
 .dash-b.bad { color: var(--d-bad); border-color: color-mix(in srgb, var(--d-bad) 45%, transparent); }
 .dash-b.warn { color: var(--d-warn); border-color: color-mix(in srgb, var(--d-warn) 45%, transparent); }
+.dash-b.reset { color: var(--d-info); border-color: color-mix(in srgb, var(--d-info) 40%, transparent); background: transparent; font-family: inherit; line-height: inherit; }
+.dash-b.reset.clickable { cursor: pointer; }
+.dash-b.reset.clickable:hover { background: color-mix(in srgb, var(--d-info) 15%, transparent); color: var(--d-text); }
+.dash-b.reset.hot { color: var(--d-bad); border-color: color-mix(in srgb, var(--d-bad) 55%, transparent); animation: dash-reset-pulse 1.4s ease-in-out infinite; }
+@keyframes dash-reset-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--d-bad) 45%, transparent); } 50% { box-shadow: 0 0 0 4px transparent; } }
+@media (prefers-reduced-motion: reduce) { .dash-b.reset.hot { animation: none; } }
 .dash-meters { display: flex; flex-direction: column; gap: 5px; }
 .dash-m { display: grid; grid-template-columns: 34px 1fr 36px 62px; align-items: center; gap: 8px; font-size: 11px; }
 .dash-m .l { color: var(--d-mu); white-space: nowrap; overflow: hidden; }
@@ -153,3 +159,10 @@
 .dash-hrow .pct { text-align: right; font-variant-numeric: tabular-nums; }
 .dash-hrow .status { display: inline-flex; gap: 5px; align-items: center; font-size: 11px; }
 .dash .dot.warn { background: var(--d-warn); }
+
+/* Phone width: badges and footer actions wrap instead of pushing the card wider. */
+@media (max-width: 520px) {
+  .dash-top { flex-wrap: wrap; }
+  .dash-name { flex-basis: calc(100% - 30px); }
+  .dash-foot { flex-wrap: wrap; }
+}

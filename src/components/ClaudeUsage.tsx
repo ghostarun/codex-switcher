@@ -3,7 +3,9 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import './ClaudeUsage.css';
 
-export type ClaudeUsageData = { account: string; plan: string; rate_limit_tier?: string | null; updated_at: string; windows: { label: string; used_percent: number; resets_at: string | null; weekly_allowance_percent?: number | null }[] };
+export type ClaudeUsageData = { account: string; plan: string; rate_limit_tier?: string | null; updated_at: string; windows: { label: string; used_percent: number; resets_at: string | null; weekly_allowance_percent?: number | null }[];
+  /** Usage credits (paid usage past plan limits); absent when Anthropic did not report it. */
+  credits?: { enabled: boolean; spend_limit_reached: boolean; user_disabled: boolean } | null };
 export function claudePlan(usage: ClaudeUsageData) {
   const plan = usage.plan.replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   const tier = usage.rate_limit_tier ?? '';

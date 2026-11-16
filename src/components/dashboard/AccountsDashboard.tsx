@@ -4,13 +4,14 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { RefreshCw, MoreHorizontal, Table2 } from 'lucide-react';
 import { effectiveKind, type Account, type AppSettings } from '../../hooks/useAccounts';
-import { claudePlan } from '../ClaudeUsage';
+import { claudePlan, type ClaudeUsageData } from '../ClaudeUsage';
 import {
   ago, claudeSession, codexWindows, countdown, eventTone, isUnusable, toneFor,
   useClaudeSlots, useNextPreview, usePriming, useT3Status, useTwoPc,
   type ClaudeSlot, type PrimingData, type T3Status, type Tone, type TwoPcStatus,
 } from './dashboardData';
 import { DashboardTabs } from './DashboardTabs';
+import { ResetCreditsModal, type ResetOutcome } from '../ResetCreditsModal';
 import './AccountsDashboard.css';
 
 type Props = {
@@ -188,6 +189,9 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
   const [refreshing, setRefreshing] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [notice, setNotice] = useState<ResetOutcome | null>(null);
+  useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(null), 10_000); return () => clearTimeout(t); }, [notice]);
   const kind = effectiveKind(account);
   const subscription = kind === 'chatgpt_oauth';
   const w = subscription ? codexWindows(account.cached_quota, now) : null;
@@ -229,6 +233,10 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
     } catch (e) { setError(String(e)); await onRefreshComplete(); }
     finally { setRefreshing(false); }
   };
+  const onResetResult = async (outcome: ResetOutcome) => {
+    setNotice(outcome);
+    if (outcome.refresh) await refresh();
+  };
   const doSwitch = async () => { setSwitching(true); try { await onSwitch(account.id); } finally { setSwitching(false); } };
 
   const prime = codexPrimingStatus(account, priming, now);
@@ -244,12 +252,14 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
       {localLive && !current && <span className="dash-b cur">{localLive.connections} live</span>}
       {account.is_banned && <span className="dash-b bad">Banned</span>}
       {plan && <span className="dash-b">{plan}</span>}
+      {subscription && <ResetCreditsChip quota={account.cached_quota} onOpen={() => setResetOpen(true)} />}
     </div>
     {w ? <div className="dash-meters">
       <Meter label="5h" left={w.five} reset={countdown(w.fiveReset, now)} tone={toneFor(w.five)} />
       {w.week != null && <Meter label="7d" left={w.week} reset={countdown(w.weekReset, now)} tone={toneFor(w.week)} />}
     </div> : <div className="dash-placeholder">{subscription ? 'No quota data yet · refresh' : 'Balance and model quota in table view'}</div>}
     {error && !needsLogin && <div className="dash-sub bad" title={error}>Refresh failed · {error.replace(/^Error: /, '').slice(0, 90)}</div>}
+    {notice && <div className={`dash-sub ${notice.ok ? 'ok' : 'bad'}`} role="status" title={notice.text}>{notice.text}</div>}
     <div className="dash-foot">
       {subscription && <span className={`dash-prime ${prime.tone}`} title={prime.title}><span className="dot" />{prime.text}</span>}
       <span className="sp" />
@@ -260,7 +270,23 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
       <button className="dash-act" onClick={() => void refresh()} disabled={refreshing} title="Refresh quota" aria-label="Refresh quota"><RefreshCw size={12} className={refreshing ? 'spinning' : ''} /></button>
       <button className="dash-act" onClick={onOpenTable} title="More actions (priming, expiry, delete…) in table view" aria-label="More actions"><MoreHorizontal size={12} /></button>
     </div>
+    {resetOpen && <ResetCreditsModal id={account.id} name={account.name} onClose={() => setResetOpen(false)} onResult={onResetResult} />}
   </article>;
+}
+
+/** Manual reset credits ("🔄 N"): click to list them and spend one. Same rules as the table view. */
+function ResetCreditsChip({ quota, onOpen }: { quota: Account['cached_quota']; onOpen: () => void }) {
+  const credits = quota?.reset_credits;
+  // A bucket at 0 means requests are rate limited; that is when a reset helps most.
+  const limited = !!quota && (quota.five_hour_left === 0 || quota.weekly_left === 0
+    || (!!quota.spark && (quota.spark.five_hour_left === 0 || quota.spark.weekly_left === 0)));
+  if (credits === 0) return <span className="dash-b reset" title="Manual reset credits: 0 left, cannot reset">🔄 0</span>;
+  if (credits == null) return <button type="button" className="dash-b reset clickable" onClick={onOpen}
+    title="Upstream returned no reset-credit count (not necessarily zero). Click to query the credits.">🔄 ?</button>;
+  return <button type="button" className={`dash-b reset clickable ${limited ? 'hot' : ''}`} onClick={onOpen}
+    aria-label={`${credits} manual reset credit${credits === 1 ? '' : 's'}${limited ? ', rate limited' : ''}`}
+    title={limited ? 'Rate limited (a quota bucket is at 0). Spend a manual reset now to recover; click for details.'
+      : 'Manual reset credits. Click to list them (with expiry) and spend one to reset an exhausted window.'}>{limited ? '⚡' : ''}🔄 {credits}</button>;
 }
 
 /** Expiry (ms) of the stored ChatGPT access token, read from its JWT `exp` claim. */
@@ -313,6 +339,7 @@ function ClaudeCard({ slot, index, now, t3, priming, onRefresh, onSignIn }: {
       <span className="dash-name" title={usage?.account ?? account.label}>{account.label}{usage?.account ? ` · ${usage.account}` : ''}</span>
       {t3Badge && <span className="dash-b t3" title={`${profile!.selected_threads} unsettled T3 thread(s); ${profile!.active_threads} active turn(s)`}>{t3Badge}</span>}
       {usage ? <span className="dash-b" title={usage.rate_limit_tier ?? undefined}>{claudePlan(usage)}</span> : !loading && <span className="dash-b warn">Sign in</span>}
+      {usage?.credits && <ClaudeCreditsChip credits={usage.credits} />}
     </div>
     {signingIn && <div className="dash-placeholder">Finish Claude sign-in in your browser…</div>}
     {!signingIn && usage && <div className="dash-meters">
@@ -335,6 +362,17 @@ function ClaudeCard({ slot, index, now, t3, priming, onRefresh, onSignIn }: {
       <button className="dash-act" disabled={loading || signingIn} onClick={onRefresh} title="Refresh usage" aria-label="Refresh usage"><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button>
     </div>
   </article>;
+}
+
+/** Claude has no manual reset credits. Its only way past a limit before the reset is
+ *  Usage credits (paid extra usage), which the account holder turns on at claude.ai. */
+function ClaudeCreditsChip({ credits }: { credits: NonNullable<ClaudeUsageData['credits']> }) {
+  const note = 'Claude has no manual reset credits like ChatGPT.';
+  if (credits.enabled && credits.spend_limit_reached)
+    return <span className="dash-b bad" title={`${note} Usage credits are on, but this period's spending cap is reached: at a plan limit this account now waits for the reset.`}>Credits capped</span>;
+  if (credits.enabled)
+    return <span className="dash-b t3" title={`${note} Usage credits are on: after a plan limit, usage continues and is billed as credits.`}>Credits on</span>;
+  return <span className="dash-b" title={`${note} Usage credits are ${credits.user_disabled ? 'switched off' : 'off'}: at a plan limit this account waits for the reset time shown on its meter. They can be turned on in this account's claude.ai settings.`}>Credits off</span>;
 }
 
 /** "Session · 5 hours" → "5h", "Weekly · all models" → "7d", "Weekly · Fable" → "Fable". */
