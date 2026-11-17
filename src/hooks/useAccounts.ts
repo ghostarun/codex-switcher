@@ -238,7 +238,7 @@ export function useAccounts() {
         }
     }, [loadData]);
 
-    // Delete account (confirm in AccountList UI only — no double confirm)
+    // Delete account (the card confirms in its own dialog — no double confirm)
     const deleteAccount = useCallback(async (id: string) => {
         try {
             setError(null);

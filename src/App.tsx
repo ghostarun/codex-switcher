@@ -51,7 +51,7 @@ function App() {
   useEffect(() => {
     localStorage.setItem('currentPage', currentPage);
   }, [currentPage]);
-  // The old table view (AccountList) is parked: every action it had now lives on the cards.
+  // The old table view is gone: every action it had now lives on the cards.
   useEffect(() => { try { localStorage.removeItem('accountsView'); } catch { /* storage unavailable */ } }, []);
   const [reloginAccount, setReloginAccount] = useState<{ id: string; name: string } | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
