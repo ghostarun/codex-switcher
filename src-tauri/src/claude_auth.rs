@@ -36,16 +36,98 @@ async fn run_login(mut command: Command, timeout: Duration) -> Result<(), String
     }
 }
 
+/// What a finished sign-in means for this slot.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Keep(Option<String>),
+    /// The new login belongs to another slot: put this slot's previous login back.
+    Revert(String),
+}
+
+/// `others` = (slot label, email) of every other slot. Emails compare case-insensitively.
+fn judge(label: &str, new: Option<&str>, before: Option<&str>, others: &[(String, String)]) -> Verdict {
+    let Some(new) = new else {
+        return Verdict::Keep(Some(format!("Signed in, but Claude did not confirm which account {label} now uses. Check the email on its card.")));
+    };
+    if let Some((other, _)) = others.iter().find(|(_, e)| e.eq_ignore_ascii_case(new)) {
+        return Verdict::Revert(format!("That sign-in was {new}, which {other} already uses. {label} was not changed and keeps its previous login. Sign in with a different Claude account."));
+    }
+    match before {
+        Some(b) if !b.eq_ignore_ascii_case(new) =>
+            Verdict::Keep(Some(format!("{label} changed from {b} to {new}. If that was not intended, sign {b} back in here."))),
+        _ => Verdict::Keep(None),
+    }
+}
+
+async fn restore(path: &std::path::Path, bytes: Option<Vec<u8>>) {
+    match bytes {
+        Some(b) => {
+            if tokio::fs::write(path, b).await.is_ok() {
+                #[cfg(unix)] {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).await;
+                }
+            }
+        }
+        None => { let _ = tokio::fs::remove_file(path).await; }
+    }
+}
+
+/// Signs a slot in. Returns a notice for the card when the slot now holds a different account than before.
+/// Refuses (and restores the old login) when the new login is already used by another slot.
 #[tauri::command]
-pub async fn start_claude_login(app: tauri::AppHandle, account_id: Option<String>) -> Result<(), String> {
+pub async fn start_claude_login(app: tauri::AppHandle, account_id: Option<String>) -> Result<Option<String>, String> {
     static LOGIN: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = LOGIN.get_or_init(|| tokio::sync::Mutex::new(())).try_lock()
         .map_err(|_| "Claude sign-in is already open. Finish it in your browser.".to_string())?;
     let root = crate::claude_accounts::config_dir(account_id.as_deref().unwrap_or("default"))?;
     crate::claude_accounts::prepare_login_dir(&root)?;
+    let id = account_id.as_deref().unwrap_or("default");
+    let label = crate::claude_accounts::label_for(id);
+    let (creds, meta) = (tokio::fs::read(root.join(".credentials.json")).await.ok(), tokio::fs::read(root.join(".claude.json")).await.ok());
+    let before = crate::claude_usage::email_for_root(&root).await;
     run_login(login_command(&root)?, Duration::from_secs(600)).await?;
+    let mut others = Vec::new();
+    for other in crate::claude_accounts::IDS.into_iter().filter(|o| *o != id) {
+        if let Some(email) = crate::claude_usage::email_for_root(&crate::claude_accounts::config_dir(other)?).await {
+            others.push((crate::claude_accounts::label_for(other), email));
+        }
+    }
+    let now = crate::claude_usage::email_for_root(&root).await;
+    let verdict = judge(&label, now.as_deref(), before.as_deref(), &others);
+    if let Verdict::Revert(message) = &verdict {
+        restore(&root.join(".credentials.json"), creds).await;
+        restore(&root.join(".claude.json"), meta).await;
+        let _ = app.emit("claude-accounts-updated", ());
+        return Err(message.clone());
+    }
     let _ = app.emit("claude-accounts-updated", ());
-    Ok(())
+    match verdict { Verdict::Keep(notice) => Ok(notice), Verdict::Revert(_) => unreachable!() }
+}
+
+#[cfg(test)]
+mod judge_tests {
+    use super::*;
+    fn others() -> Vec<(String, String)> { vec![("Account 3".into(), "T007@gmail.com".into())] }
+    #[test]
+    fn a_login_already_used_by_another_slot_is_reverted() {
+        let v = judge("Account 1", Some("t007@gmail.com"), Some("ic45485@x.ac.in"), &others());
+        assert!(matches!(&v, Verdict::Revert(m) if m.contains("Account 3") && m.contains("keeps its previous login")));
+    }
+    #[test]
+    fn switching_a_slot_to_a_new_account_warns_but_keeps_it() {
+        let v = judge("Account 1", Some("new@x.com"), Some("ic45485@x.ac.in"), &others());
+        assert!(matches!(&v, Verdict::Keep(Some(m)) if m.contains("changed from ic45485@x.ac.in to new@x.com")));
+    }
+    #[test]
+    fn renewing_the_same_account_or_first_login_is_silent() {
+        assert_eq!(judge("Account 1", Some("A@x.com"), Some("a@x.com"), &others()), Verdict::Keep(None));
+        assert_eq!(judge("Account 5", Some("new@x.com"), None, &others()), Verdict::Keep(None));
+    }
+    #[test]
+    fn an_unconfirmed_login_is_kept_with_a_notice() {
+        assert!(matches!(judge("Account 2", None, Some("a@x.com"), &others()), Verdict::Keep(Some(_))));
+    }
 }
 
 #[cfg(all(test, unix))]

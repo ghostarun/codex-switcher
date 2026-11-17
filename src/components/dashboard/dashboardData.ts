@@ -98,9 +98,10 @@ export function useClaudeSlots() {
   const signIn = useCallback(async (id: string) => {
     patch(id, { signingIn: true, loginError: null });
     try {
-      await invoke('start_claude_login', { accountId: id });
+      const notice = await invoke<string | null>('start_claude_login', { accountId: id });
       patch(id, { usage: null });
       await refreshOne(id, true);
+      if (notice) patch(id, { loginError: notice });
     } catch (e) { patch(id, { loginError: String(e) }); }
     finally { patch(id, { signingIn: false }); }
   }, [refreshOne]);

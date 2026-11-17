@@ -21,6 +21,11 @@ fn resolve_root(home: &Path, id: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// "Account N" for a slot id, as shown on the cards.
+pub fn label_for(id: &str) -> String {
+    format!("Account {}", IDS.iter().position(|i| *i == id).map_or(0, |p| p + 1))
+}
+
 pub fn config_dir(id: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
     resolve_root(&home, id)

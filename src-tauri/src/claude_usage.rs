@@ -172,6 +172,16 @@ fn windows(body: &Value) -> Vec<Window> {
     result
 }
 
+/// Who a slot's login really belongs to (live profile first, then the saved copy). None = unknown.
+pub async fn email_for_root(root: &Path) -> Option<String> {
+    let raw = tokio::fs::read(root.join(".credentials.json")).await.ok()?;
+    let auth: Value = serde_json::from_slice(&raw).ok()?;
+    let token = auth["claudeAiOauth"]["accessToken"].as_str().filter(|s| !s.is_empty())?;
+    if let Some(email) = live_profile(root, token).await.and_then(|p| p.email) { return Some(email); }
+    let saved = tokio::fs::read(root.join(".claude.json")).await.ok()?;
+    serde_json::from_slice::<Value>(&saved).ok()?.pointer("/oauthAccount/emailAddress").and_then(Value::as_str).map(String::from)
+}
+
 async fn account_name(root: &Path, default_root: &Path, home: &Path) -> String {
     let metadata = tokio::fs::read(root.join(".claude.json")).await.ok().or(
         if root == default_root { tokio::fs::read(home.join(".claude.json")).await.ok() }

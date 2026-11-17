@@ -68,9 +68,10 @@ function ClaudeAccountUsage({ account }: { account: ClaudeAccount }) {
     setSigningIn(true);
     setLoginError(null);
     try {
-      await invoke('start_claude_login', { accountId: account.id });
+      const notice = await invoke<string | null>('start_claude_login', { accountId: account.id });
       setUsage(null);
       await refresh(true);
+      if (notice) setLoginError(notice);
     } catch (e) { setLoginError(String(e)); }
     finally { setSigningIn(false); }
   };
