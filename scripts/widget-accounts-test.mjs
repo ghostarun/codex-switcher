@@ -59,11 +59,11 @@ try {
     assert.equal(brokerSwapLine(report({recent:[move(now-3*86400_000)],upcoming:[click]}),now),null);
     assert.equal(brokerSwapLine(report({upcoming:[click,{kind:'scheduled_resume',title:'T',account:'default',at:new Date(now+60_000).toISOString()}]}),now),'Resume check 02:31');
   });
-  test('a fourth Claude slot is listed, labelled and fits in the widget',()=>{
-    assert.deepEqual([...CLAUDE_SLOT_IDS],['default','secondary','tertiary','quaternary']);
+  test('a fifth Claude slot is listed, labelled and fits in the widget',()=>{
+    assert.deepEqual([...CLAUDE_SLOT_IDS],['default','secondary','tertiary','quaternary','quinary']);
     const four=CLAUDE_SLOT_IDS.map(id=>({id}));
     assert.deepEqual(ids(selectWidgetAccounts(four,'active',4,[],['quaternary'])),['quaternary','default','secondary','tertiary']);
-    assert.equal(selectWidgetAccounts(four,'active',9,[],[]).length,4);
+    assert.equal(selectWidgetAccounts(four,'active',9,[],[]).length,5);
     assert.equal(brokerSwapLine(report({recent:[{...move(now,'T'),from:'tertiary',to:'quaternary'}]}),now),'Moved 02:30 · Acct 3 → Acct 4 · T');
   });
   test('moves use account names when known, and later-day times carry the day',()=>{

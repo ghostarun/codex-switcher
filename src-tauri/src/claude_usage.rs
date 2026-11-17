@@ -83,6 +83,8 @@ static RETRY_UNTIL: OnceLock<std::sync::Mutex<HashMap<PathBuf, Instant>>> = Once
 struct Profile {
     plan: String,
     tier: Option<String>,
+    /// Who the token really belongs to. `.claude.json` is only a copy written at sign-in time.
+    email: Option<String>,
 }
 
 fn profile_from(body: &Value) -> Option<Profile> {
@@ -91,19 +93,24 @@ fn profile_from(body: &Value) -> Option<Profile> {
     Some(Profile {
         plan: kind.strip_prefix("claude_").unwrap_or(kind).to_string(),
         tier: org["rate_limit_tier"].as_str().filter(|s| !s.is_empty()).map(String::from),
+        email: body.pointer("/account/email").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from),
     })
 }
 
-type ProfileCache = std::sync::Mutex<HashMap<PathBuf, (Instant, Option<Profile>)>>;
+type ProfileCache = std::sync::Mutex<HashMap<PathBuf, (Instant, String, Option<Profile>)>>;
 static PROFILES: OnceLock<ProfileCache> = OnceLock::new();
 
 /// One profile call per login per hour (ten minutes after a failure). Any failure means the
 /// caller keeps the plan from the login file.
 async fn live_profile(root: &Path, token: &str) -> Option<Profile> {
     let cache = PROFILES.get_or_init(Default::default);
-    if let Some((at, cached)) = cache.lock().ok().and_then(|m| m.get(root).cloned()) {
+    // A re-login replaces the token, so the cached answer belongs to the token it was read with.
+    let tail: String = token.chars().rev().take(16).collect();
+    if let Some((at, seen, cached)) = cache.lock().ok().and_then(|m| m.get(root).cloned()) {
+        if seen != tail { /* different login: read it again */ } else {
         let ttl = if cached.is_some() { 3600 } else { 600 };
         if at.elapsed() < Duration::from_secs(ttl) { return cached; }
+        }
     }
     let fetched = async {
         let response = reqwest::Client::builder()
@@ -118,7 +125,7 @@ async fn live_profile(root: &Path, token: &str) -> Option<Profile> {
         if !response.status().is_success() { return None; }
         profile_from(&response.json::<Value>().await.ok()?)
     }.await;
-    if let Ok(mut m) = cache.lock() { m.insert(root.to_path_buf(), (Instant::now(), fetched.clone())); }
+    if let Ok(mut m) = cache.lock() { m.insert(root.to_path_buf(), (Instant::now(), tail, fetched.clone())); }
     fetched
 }
 
@@ -261,7 +268,11 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
             return Err("Claude has not supplied quota data for this login".into());
         }
         let profile = live_profile(root, token).await;
-        let account = account_name(root, &crate::claude_accounts::config_dir("default")?, &home).await;
+        // The live profile names the token's real owner; the saved copy can be stale or wrong.
+        let account = match profile.as_ref().and_then(|p| p.email.clone()) {
+            Some(email) => email,
+            None => account_name(root, &crate::claude_accounts::config_dir("default")?, &home).await,
+        };
         let session = body["limits"].as_array().and_then(|v|v.iter().find(|w|w["kind"]=="session"));
         let weekly = body["limits"].as_array().and_then(|v|v.iter().find(|w|w["kind"]=="weekly_all"));
         let usage = Usage {
@@ -296,11 +307,13 @@ mod tests {
     fn profile_plan_and_tier_come_from_the_live_organization() {
         // Real shape for a standard Team seat whose login file still said "max 5x".
         let team = serde_json::json!({"organization": {"organization_type": "claude_team", "rate_limit_tier": "default_raven"}});
-        assert_eq!(profile_from(&team), Some(Profile { plan: "team".into(), tier: Some("default_raven".into()) }));
+        assert_eq!(profile_from(&team), Some(Profile { plan: "team".into(), tier: Some("default_raven".into()), email: None }));
+        let owned = serde_json::json!({"account": {"email": "real@example.com"}, "organization": {"organization_type": "claude_team"}});
+        assert_eq!(profile_from(&owned).unwrap().email.as_deref(), Some("real@example.com"));
         let max = serde_json::json!({"organization": {"organization_type": "claude_max", "rate_limit_tier": "default_claude_max_5x"}});
         assert_eq!(profile_from(&max).unwrap().tier.as_deref(), Some("default_claude_max_5x"));
         let no_tier = serde_json::json!({"organization": {"organization_type": "claude_pro"}});
-        assert_eq!(profile_from(&no_tier), Some(Profile { plan: "pro".into(), tier: None }));
+        assert_eq!(profile_from(&no_tier), Some(Profile { plan: "pro".into(), tier: None, email: None }));
         // Anything unusable must fall back to the login file, never invent a plan.
         assert_eq!(profile_from(&serde_json::json!({})), None);
         assert_eq!(profile_from(&serde_json::json!({"organization": null})), None);

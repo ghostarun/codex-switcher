@@ -56,7 +56,23 @@ export type ClaudeSlot = {
   loading: boolean;
   signingIn: boolean;
   loginError: string | null;
+  /** Names (never values) of auth-overriding settings in this slot's settings.json. */
+  overrides: string[];
 };
+
+/** Slots signed in as the same Claude account as an earlier slot: id → that earlier slot's label.
+ *  Two slots on one login share one quota, so the second only looks like extra capacity. */
+export function duplicateLogins(slots: ClaudeSlot[]): Record<string, string> {
+  const first = new Map<string, string>();
+  const out: Record<string, string> = {};
+  for (const s of slots) {
+    const who = s.usage?.account?.trim().toLowerCase();
+    if (!who || !who.includes('@')) continue;
+    const earlier = first.get(who);
+    if (earlier) out[s.account.id] = earlier; else first.set(who, s.account.label);
+  }
+  return out;
+}
 
 export function useClaudeSlots() {
   const [slots, setSlots] = useState<ClaudeSlot[]>([]);
@@ -70,7 +86,8 @@ export function useClaudeSlots() {
     patch(id, { loading: true });
     try {
       const usage = await invoke<ClaudeUsageData>('get_claude_usage', { force, accountId: id });
-      patch(id, { usage, error: null, loading: false });
+      const overrides = await invoke<string[]>('get_claude_auth_overrides', { accountId: id }).catch(() => [] as string[]);
+      patch(id, { usage, error: null, loading: false, overrides });
     } catch (e) {
       const last = await invoke<ClaudeUsageData | null>('get_last_claude_usage', { accountId: id }).catch(() => null);
       setSlots(current => current.map(s => s.account.id === id
@@ -92,7 +109,7 @@ export function useClaudeSlots() {
     let active = true;
     invoke<ClaudeAccount[]>('get_claude_accounts').then(accounts => {
       if (!active) return;
-      setSlots(accounts.map(account => ({ account, usage: null, error: null, loading: false, signingIn: false, loginError: null })));
+      setSlots(accounts.map(account => ({ account, usage: null, error: null, loading: false, signingIn: false, loginError: null, overrides: [] })));
       accounts.forEach(a => void refreshOne(a.id));
     }).catch(e => { if (active) setListError(String(e)); });
     const timer = setInterval(() => slotsRef.current.forEach(s => void refreshOne(s.account.id)), 300_000);

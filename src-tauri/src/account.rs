@@ -240,7 +240,7 @@ impl WidgetSettings {
             || !self.opacity.is_finite() || !(0.4..=1.0).contains(&self.opacity) {
             return Err("Widget size or opacity is outside the supported range".into());
         }
-        // Codex shows up to three accounts; Claude up to one per Switcher slot (four).
+        // Codex shows up to three accounts; Claude up to one per Switcher slot (five).
         for (mode, count, ids, enabled, max) in [
             (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex, 3),
             (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude, crate::claude_accounts::IDS.len()),
@@ -2361,9 +2361,13 @@ mod tests {
         widget.codex_account_count = 3;
         widget.claude_account_count = 4;
         widget.claude_account_ids.push("quaternary".into());
-        assert!(widget.validate().is_ok(), "all four Claude slots fit");
+        assert!(widget.validate().is_ok(), "four Claude slots fit");
         widget.claude_account_count = 5;
+        widget.claude_account_ids.push("quinary".into());
+        assert!(widget.validate().is_ok(), "all five Claude slots fit");
+        widget.claude_account_count = 6;
         assert!(widget.validate().is_err());
+        widget.claude_account_ids.pop();
         widget.claude_account_count = 3;
         widget.claude_account_ids.pop();
         widget.claude_account_ids[1] = "tertiary".into();

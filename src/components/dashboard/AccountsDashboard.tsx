@@ -1,6 +1,6 @@
 // Accounts page card view: glance strip, one card per Codex and Claude account,
 // and detail tabs. The classic table stays available behind "Table view".
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { RefreshCw, MoreHorizontal, Search } from 'lucide-react';
@@ -8,7 +8,7 @@ import { effectiveKind, type Account, type AppSettings } from '../../hooks/useAc
 import { claudePlan, type ClaudeUsageData } from '../ClaudeUsage';
 import {
   ago, claudeSession, codexWindows, countdown, eventTone, isUnusable, toneFor,
-  useClaudeSlots, useNextPreview, usePriming, useT3Broker, useT3Status, useTwoPc,
+  useClaudeSlots, duplicateLogins, useNextPreview, usePriming, useT3Broker, useT3Status, useTwoPc,
   type ClaudeSlot, type PrimingData, type T3Status, type Tone, type TwoPcStatus,
 } from './dashboardData';
 import { DashboardTabs } from './DashboardTabs';
@@ -64,6 +64,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
   const t3 = useT3Status();
   const broker = useT3Broker();
   const claude = useClaudeSlots();
+  const duplicates = useMemo(() => duplicateLogins(claude.slots), [claude.slots]);
   const [handoff, setHandoff] = useState<boolean | null>(null);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   useEffect(() => {
@@ -118,7 +119,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
         <button className="dash-tool" onClick={claude.refreshAll}><RefreshCw size={12} /> Refresh all</button>
       </div>
       <section className="dash-grid">{claude.slots.map((slot, index) => <ClaudeCard key={slot.account.id} slot={slot} index={index} now={now}
-        t3={t3.data} priming={priming.data} onRefresh={() => void claude.refreshOne(slot.account.id, true)} onSignIn={() => void claude.signIn(slot.account.id)} />)}</section>
+        t3={t3.data} priming={priming.data} duplicateOf={duplicates[slot.account.id]} onRefresh={() => void claude.refreshOne(slot.account.id, true)} onSignIn={() => void claude.signIn(slot.account.id)} />)}</section>
     </>}
     {claude.listError && <p className="dash-alert" role="alert">Claude accounts: {claude.listError}</p>}
 
@@ -466,10 +467,10 @@ function codexPrimingStatus(account: Account, priming: PrimingData | null, now: 
 
 // ---------------- Claude card ----------------
 
-function ClaudeCard({ slot, index, now, t3, priming, onRefresh, onSignIn }: {
-  slot: ClaudeSlot; index: number; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void;
+function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onSignIn }: {
+  slot: ClaudeSlot; index: number; duplicateOf?: string; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void;
 }) {
-  const { account, usage, error, loading, signingIn, loginError } = slot;
+  const { account, usage, error, loading, signingIn, loginError, overrides } = slot;
   const profile = t3?.connected ? t3.profiles.find(p => p.id === account.id) : undefined;
   const t3Badge = profile?.selected_threads ? (profile.active_threads > 0 ? 'Active in T3' : 'Current in T3') : null;
   const session = claudeSession(usage);
@@ -483,7 +484,9 @@ function ClaudeCard({ slot, index, now, t3, priming, onRefresh, onSignIn }: {
       {t3Badge && <span className="dash-b t3" title={`${profile!.selected_threads} unsettled T3 thread(s); ${profile!.active_threads} active turn(s)`}>{t3Badge}</span>}
       {usage ? <span className="dash-b" title={usage.rate_limit_tier ?? undefined}>{claudePlan(usage)}</span> : !loading && <span className="dash-b warn">Sign in</span>}
       {usage?.credits && <ClaudeCreditsChip credits={usage.credits} />}
+      {overrides.length > 0 && <span className="dash-b warn" title={`This account's settings.json sets ${overrides.join(', ')}. That can replace the subscription login with an API key or another endpoint, so usage billed there is not on this subscription. Read-only: nothing here is changed.`}>⚠ {overrides.length === 1 ? overrides[0] : `${overrides.length} auth overrides`}</span>}
     </div>
+    {duplicateOf && <div className="dash-sub bad" role="alert" title="Two slots on one login share one quota. Re-login this slot with a different Claude account.">Same Claude login as {duplicateOf} — counted twice. Re-login with a different account.</div>}
     {signingIn && <div className="dash-placeholder">Finish Claude sign-in in your browser…</div>}
     {!signingIn && usage && <div className="dash-meters">
       {usage.windows.map((w, i) => {

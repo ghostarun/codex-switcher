@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub const IDS: [&str; 4] = ["default", "secondary", "tertiary", "quaternary"];
+pub const IDS: [&str; 5] = ["default", "secondary", "tertiary", "quaternary", "quinary"];
 
 #[derive(Serialize, serde::Deserialize)]
 pub struct ClaudeAccount {
@@ -16,7 +16,7 @@ pub struct ClaudeAccount {
 fn resolve_root(home: &Path, id: &str) -> Result<PathBuf, String> {
     match id {
         "default" => Ok(home.join(".claude")),
-        "secondary" | "tertiary" | "quaternary" => Ok(home.join(".codex-switcher/claude-accounts").join(id)),
+        "secondary" | "tertiary" | "quaternary" | "quinary" => Ok(home.join(".codex-switcher/claude-accounts").join(id)),
         _ => Err("Unknown Claude account".into()),
     }
 }
@@ -44,9 +44,43 @@ pub fn get_claude_accounts() -> Result<Vec<ClaudeAccount>, String> {
     })).collect()
 }
 
+/// Settings that silently replace the subscription login with an API key or another endpoint.
+/// Only the setting names are reported, never their values.
+fn override_names(settings: &serde_json::Value) -> Vec<String> {
+    let mut names = Vec::new();
+    if settings.get("apiKeyHelper").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) {
+        names.push("apiKeyHelper".to_string());
+    }
+    for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"] {
+        if settings.pointer(&format!("/env/{key}")).is_some_and(|v| v.as_str().map_or(!v.is_null(), |s| !s.is_empty())) {
+            names.push(key.to_string());
+        }
+    }
+    names
+}
+
+/// Read-only: which auth-overriding settings this slot's settings.json holds (empty = a plain subscription slot).
+#[tauri::command]
+pub fn get_claude_auth_overrides(account_id: String) -> Result<Vec<String>, String> {
+    let root = config_dir(&account_id)?;
+    match std::fs::read(root.join("settings.json")) {
+        Ok(raw) => Ok(serde_json::from_slice::<serde_json::Value>(&raw).map(|v| override_names(&v)).unwrap_or_default()),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auth_overrides_report_names_only() {
+        let s = serde_json::json!({"apiKeyHelper": "/bin/get-key", "env": {"ANTHROPIC_API_KEY": "sk-secret", "ANTHROPIC_BASE_URL": "https://x.example", "FOO": "1", "ANTHROPIC_AUTH_TOKEN": ""}});
+        let names = override_names(&s);
+        assert_eq!(names, ["apiKeyHelper", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]);
+        assert!(!names.join(" ").contains("sk-secret"));
+        assert!(override_names(&serde_json::json!({"env": {"FOO": "1"}, "theme": "dark"})).is_empty());
+        assert!(override_names(&serde_json::json!({})).is_empty());
+    }
     #[test]
     fn slots_are_fixed_distinct_directories_whatever_the_environment() {
         let home = Path::new("/example");
@@ -54,7 +88,8 @@ mod tests {
         assert_eq!(resolve_root(home, "secondary").unwrap(), home.join(".codex-switcher/claude-accounts/secondary"));
         assert_eq!(resolve_root(home, "tertiary").unwrap(), home.join(".codex-switcher/claude-accounts/tertiary"));
         assert_eq!(resolve_root(home, "quaternary").unwrap(), home.join(".codex-switcher/claude-accounts/quaternary"));
-        assert_eq!(IDS, ["default", "secondary", "tertiary", "quaternary"]);
+        assert_eq!(resolve_root(home, "quinary").unwrap(), home.join(".codex-switcher/claude-accounts/quinary"));
+        assert_eq!(IDS, ["default", "secondary", "tertiary", "quaternary", "quinary"]);
         assert!(resolve_root(home, "../default").is_err());
         // The process environment is not consulted, even when it names another slot.
         std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".codex-switcher/claude-accounts/secondary"));
