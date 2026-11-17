@@ -189,3 +189,16 @@
   .dash-name { flex-basis: calc(100% - 30px); }
   .dash-foot { flex-wrap: wrap; }
 }
+
+/* T3 threads tab: which thread is on which Claude account */
+.dash-t3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.dash-t3col { border: 1px solid var(--d-line); border-radius: 10px; padding: 10px; background: var(--d-panel2); min-width: 0; }
+.dash-t3col.run { border-color: color-mix(in srgb, var(--d-claude) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-claude); }
+.dash-t3col h4 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; font-size: 13px; }
+.dash-t3col h4 small { flex-basis: 100%; color: var(--d-mu); font-weight: 400; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-th { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: 12px; padding: 5px 0; border-top: 1px solid var(--d-line); }
+.dash-th .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--d-track); }
+.dash-th .dot.ok { background: var(--d-ok); }
+.dash-th .ti { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-th .meta { color: var(--d-mu); font-size: 11px; white-space: nowrap; }
+@media (max-width: 520px) { .dash-th { grid-template-columns: 8px minmax(0, 1fr); } .dash-th .meta { grid-column: 2; } }

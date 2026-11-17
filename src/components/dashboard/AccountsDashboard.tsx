@@ -8,7 +8,7 @@ import { effectiveKind, type Account, type AppSettings } from '../../hooks/useAc
 import { claudePlan, type ClaudeUsageData } from '../ClaudeUsage';
 import {
   ago, claudeSession, codexWindows, countdown, eventTone, isUnusable, toneFor,
-  useClaudeSlots, useNextPreview, usePriming, useT3Status, useTwoPc,
+  useClaudeSlots, useNextPreview, usePriming, useT3Broker, useT3Status, useTwoPc,
   type ClaudeSlot, type PrimingData, type T3Status, type Tone, type TwoPcStatus,
 } from './dashboardData';
 import { DashboardTabs } from './DashboardTabs';
@@ -62,6 +62,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
   const twoPc = useTwoPc();
   const priming = usePriming();
   const t3 = useT3Status();
+  const broker = useT3Broker();
   const claude = useClaudeSlots();
   const [handoff, setHandoff] = useState<boolean | null>(null);
   const [handoffError, setHandoffError] = useState<string | null>(null);
@@ -122,7 +123,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
     {claude.listError && <p className="dash-alert" role="alert">Claude accounts: {claude.listError}</p>}
 
     <DashboardTabs now={now} twoPc={twoPc.data} twoPcError={twoPc.error} priming={priming.data} primingError={priming.error}
-      claude={claude.slots} t3={t3.data} handoff={handoff} handoffError={handoffError} onToggleHandoff={toggleHandoff} />
+      claude={claude.slots} t3={t3.data} broker={broker.data} handoff={handoff} handoffError={handoffError} onToggleHandoff={toggleHandoff} />
   </div>;
 }
 

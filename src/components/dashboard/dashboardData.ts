@@ -37,12 +37,16 @@ export type PrimingData = {
   accounts: { id: string; name: string; blocked: boolean; reset_at: number | null; priming: { five_hour_enabled: boolean; weekly_enabled: boolean; last_attempt_at: string | null; last_success_at: string | null; last_error: string | null } | null }[];
 };
 export type T3Status = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
+export type BrokerThread = { title: string; active: boolean; model: string | null; updatedAt: string | null };
+export type BrokerAccount = { switcherId: string; activeTurns: number; threads: number; threadList?: BrokerThread[]; limit: { state: 'available' | 'stopped' | 'unknown'; until: string | null } };
+export type T3Broker = { available: true; connected: boolean; generatedAt: string; accounts: BrokerAccount[] } | { available: false; reason: string };
 export type ClaudeAccount = { id: string; label: string; config_dir: string };
 
 export const useNextPreview = () => usePoll<NextPreview>('get_next_account_options', 10_000, 'accounts-updated');
 export const useTwoPc = () => usePoll<TwoPcStatus>('get_two_pc_status', 5_000);
 export const usePriming = () => usePoll<PrimingData>('get_priming_monitor', 10_000);
 export const useT3Status = () => usePoll<T3Status>('get_claude_t3_status', 10_000);
+export const useT3Broker = () => usePoll<T3Broker>('get_t3_broker_status', 10_000);
 
 // ---- Claude usage for every slot, lifted so cards, glance strip and handoff tab share it ----
 export type ClaudeSlot = {

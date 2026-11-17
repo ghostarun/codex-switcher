@@ -1,15 +1,15 @@
 // Detail tabs under the account cards: Two-PC diagram, priming timeline, Claude handoff.
 import { useState } from 'react';
-import { ago, claudeSession, countdown, eventTone, type ClaudeSlot, type PcNode, type PrimingData, type PrimingEvent, type T3Status, type TwoPcStatus } from './dashboardData';
+import { ago, claudeSession, countdown, eventTone, type ClaudeSlot, type PcNode, type PrimingData, type PrimingEvent, type T3Broker, type T3Status, type TwoPcStatus } from './dashboardData';
 
-type Tab = 'pc' | 'prime' | 'handoff';
+type Tab = 'pc' | 'prime' | 'handoff' | 'threads';
 const DAY = 24 * 60 * 60_000;
 
 type Props = {
   now: number;
   twoPc: TwoPcStatus | null; twoPcError: string | null;
   priming: PrimingData | null; primingError: string | null;
-  claude: ClaudeSlot[]; t3: T3Status | null;
+  claude: ClaudeSlot[]; t3: T3Status | null; broker: T3Broker | null;
   handoff: boolean | null; handoffError: string | null; onToggleHandoff: (enabled: boolean) => void | Promise<void>;
 };
 
@@ -18,6 +18,7 @@ export function DashboardTabs(props: Props) {
   const choose = (t: Tab) => { setTab(t); localStorage.setItem('dashTab', t); };
   const rows = primingRows(props.priming, props.now);
   const issues = rows.filter(r => r.tone === 'bad').length;
+  const running = props.broker?.available ? props.broker.accounts.reduce((n, a) => n + a.activeTurns, 0) : null;
   const live = props.twoPc?.enabled
     ? [props.twoPc.local, props.twoPc.peer].reduce((n, node) => n + (node?.live_accounts.reduce((s, a) => s + a.connections, 0) ?? 0), 0) : 0;
 
@@ -29,13 +30,48 @@ export function DashboardTabs(props: Props) {
         <span className={`cnt ${issues ? 'warn' : ''}`}>{issues ? `${issues} issue${issues > 1 ? 's' : ''}` : 'healthy'}</span></button>
       <button role="tab" aria-selected={tab === 'handoff'} className={tab === 'handoff' ? 'on' : ''} onClick={() => choose('handoff')}>✳ Claude handoff & T3 setup
         <span className="cnt">{props.handoff == null ? '…' : props.handoff ? 'on' : 'off'}</span></button>
+      <button role="tab" aria-selected={tab === 'threads'} className={tab === 'threads' ? 'on' : ''} onClick={() => choose('threads')}>◎ T3 threads
+        <span className="cnt">{running == null ? '…' : `${running} running`}</span></button>
     </div>
     <div className="dash-pane">
       {tab === 'pc' && <TwoPcPane status={props.twoPc} error={props.twoPcError} now={props.now} />}
       {tab === 'prime' && <PrimingPane data={props.priming} error={props.primingError} rows={rows} now={props.now} />}
       {tab === 'handoff' && <HandoffPane {...props} />}
+      {tab === 'threads' && <ThreadsPane claude={props.claude} broker={props.broker} now={props.now} />}
     </div>
   </section>;
+}
+
+// ---------------- T3 threads ----------------
+
+// Which T3 thread is on which Claude account (T3's own picker only shows account names).
+function ThreadsPane({ claude, broker, now }: { claude: ClaudeSlot[]; broker: T3Broker | null; now: number }) {
+  if (!broker) return <p className="dash-sub">Loading…</p>;
+  if (!broker.available) return <p className="dash-sub">T3 thread list unavailable: {broker.reason}. It needs the T3 account broker to be running.</p>;
+  return <>
+    <div className="dash-t3">
+      {claude.map(slot => {
+        const row = broker.accounts.find(a => a.switcherId === slot.account.id);
+        const list = row?.threadList ?? [];
+        const until = row?.limit.state === 'stopped' ? countdown(row.limit.until ? Date.parse(row.limit.until) : null, now) : null;
+        return <div className={`dash-t3col ${row?.activeTurns ? 'run' : ''}`} key={slot.account.id}>
+          <h4><span>{slot.account.label}</span>
+            {row ? (row.activeTurns ? <span className="dash-b t3">{row.activeTurns} running</span> : <span className="dash-b">idle</span>) : <span className="dash-b warn">not in T3</span>}
+            {until && <span className="dash-b bad">stopped · back in {until}</span>}
+            <small>{slot.usage?.account ?? ''}</small></h4>
+          {!row && <p className="dash-sub">Not added to T3 yet.</p>}
+          {row && !list.length && <p className="dash-sub">No open threads.</p>}
+          {list.map((t, i) => <div className="dash-th" key={`${i}-${t.title}`} title={t.title}>
+            <span className={`dot ${t.active ? 'ok' : ''}`} />
+            <span className="ti">{t.title}</span>
+            <span className="meta">{t.active ? 'running' : ago(t.updatedAt, now)}{t.model ? ` · ${t.model.replace(/^claude-/, '')}` : ''}</span>
+          </div>)}
+          {row && row.threads > list.length && <p className="dash-sub">+{row.threads - list.length} more</p>}
+        </div>;
+      })}
+    </div>
+    <p className="dash-sub">Sub-agent threads are not listed. Updates about every 10 seconds; a thread stays on its account until it is moved.</p>
+  </>;
 }
 
 // ---------------- Two-PC ----------------

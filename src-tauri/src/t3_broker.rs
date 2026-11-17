@@ -2,6 +2,11 @@
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
 
+/// One T3 thread on an account, as published by the broker (additive; older status files omit it).
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRow { title: String, active: bool, model: Option<String>, updated_at: Option<chrono::DateTime<chrono::Utc>> }
+const THREAD_LIST_CAP: usize = 40;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -9,6 +14,8 @@ pub struct Account {
     switcher_id: String,
     active_turns: u32,
     threads: u32,
+    #[serde(default)]
+    thread_list: Vec<ThreadRow>,
     limit: Limit,
     tier: Option<String>,
     rank: Option<u32>,
@@ -58,6 +65,10 @@ fn validate(mut report: Report, now: chrono::DateTime<chrono::Utc>, alive: impl 
     if report.broker_pid <= 1 || report.broker_pid > i32::MAX as u32 || !alive(report.broker_pid) { return unavailable("Broker process is not running"); }
     if !report.connected { return unavailable("Broker disconnected or awaiting shell snapshot"); }
     report.accounts.retain(|a| known(&a.switcher_id));
+    for a in &mut report.accounts {
+        a.thread_list.truncate(THREAD_LIST_CAP);
+        for t in &mut a.thread_list { if t.title.chars().count() > 120 { t.title = t.title.chars().take(120).collect(); } }
+    }
     let mut seen = std::collections::HashSet::new();
     if report.accounts.iter().any(|a| a.active_turns > a.threads || a.rank == Some(0) || !seen.insert(a.switcher_id.clone())) { return unavailable("Invalid broker account summary"); }
     report.recent.sort_by(|a,b| b.at.cmp(&a.at));
@@ -107,6 +118,27 @@ mod tests {
         let mut bad=r.clone(); bad.connected=false;assert!(!available(validate(bad,now, |_| true)));
         let mut bad=r.clone(); bad.broker_pid=0;assert!(!available(validate(bad,now, |_| true)));
         let mut bad=r; bad.accounts[0].active_turns=3;assert!(!available(validate(bad,now, |_| true)));
+    }
+    #[test]
+    fn t3_broker_thread_list_is_optional_and_capped() {
+        let now=chrono::Utc::now();
+        // Older status files have no threadList and must still read.
+        let mut r=report(now);
+        assert!(r.accounts[0].thread_list.is_empty());
+        let rows: Vec<serde_json::Value> = (0..60).map(|i| serde_json::json!({"title": format!("T{i}"), "active": i == 0, "model": "opus", "updatedAt": now})).collect();
+        let mut v = serde_json::to_value(&r).unwrap();
+        v["accounts"][0]["threadList"] = serde_json::Value::Array(rows);
+        v["accounts"][0]["threadList"][1]["title"] = serde_json::Value::String("x".repeat(300));
+        r = serde_json::from_value(v).unwrap();
+        match validate(r, now, |_| true) {
+            Status::Available { report, .. } => {
+                let list = &report.accounts[0].thread_list;
+                assert_eq!(list.len(), 40);
+                assert!(list[0].active && !list[1].active);
+                assert_eq!(list[1].title.chars().count(), 120);
+            }
+            _ => panic!("fresh report refused"),
+        }
     }
     #[test]
     fn t3_broker_known_accounts_only_and_injected_file() {
