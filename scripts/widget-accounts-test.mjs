@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
@@ -48,13 +48,31 @@ try {
   const activeLimited=selectSmartAccounts({...ordinary,usage:[{id:'default',left5:0}]});assert.deepEqual(ids(activeLimited.accounts),['secondary','tertiary'],'limited active yields its meter slot');
   assert.equal(istTime(now),'02:30');
   assert.match(brokerSwapLine({...broker,recent:[{at:new Date(now).toISOString(),kind:'moved',title:'Thread',from:'default',to:'tertiary'}]},now),/Moved 02:30 · Acct 1 → Acct 3 · Thread/);
-  assert.equal(brokerSwapLine({...broker,upcoming:[{kind:'needs_click',title:'Thread',account:'default',at:null}]}),'Needs your click: Thread');
+  assert.equal(brokerSwapLine({...broker,upcoming:[{kind:'needs_click',title:'Thread',account:'default',at:null}]}),null,'needs-click is never shown');
   assert.equal(brokerSwapLine({...broker,upcoming:[{kind:'scheduled_resume',title:'Thread',account:'default',at:new Date(now+60_000).toISOString()}]},now),'Resume check 02:31');
   });
   const report = (extra={}) => ({available:true,connected:true,generatedAt:new Date(now).toISOString(),accounts:[],recent:[],upcoming:[],...extra});
   const move = (at=now,title='Implant planning and widget integration') => ({at:new Date(at).toISOString(),kind:'moved',title,from:'default',to:'tertiary'});
-  test('r2 S4 needs-click takes precedence over both fresh and old recent moves',()=>{
-    for(const age of [0,3*86400_000]) assert.equal(brokerSwapLine(report({recent:[move(now-age)],upcoming:[{kind:'needs_click',title:'Parent needs permission',account:'default',at:null}]}),now),'Needs your click: Parent needs permission');
+  test('needs-click never displaces a recent move or a scheduled resume',()=>{
+    const click={kind:'needs_click',title:'Crew adapter · 1',account:'tertiary',at:null};
+    assert.equal(brokerSwapLine(report({recent:[move(now)],upcoming:[click]}),now),'Moved 02:30 · Acct 1 → Acct 3 · Implant planning and widget integration');
+    assert.equal(brokerSwapLine(report({recent:[move(now-3*86400_000)],upcoming:[click]}),now),null);
+    assert.equal(brokerSwapLine(report({upcoming:[click,{kind:'scheduled_resume',title:'T',account:'default',at:new Date(now+60_000).toISOString()}]}),now),'Resume check 02:31');
+  });
+  test('a fourth Claude slot is listed, labelled and fits in the widget',()=>{
+    assert.deepEqual([...CLAUDE_SLOT_IDS],['default','secondary','tertiary','quaternary']);
+    const four=CLAUDE_SLOT_IDS.map(id=>({id}));
+    assert.deepEqual(ids(selectWidgetAccounts(four,'active',4,[],['quaternary'])),['quaternary','default','secondary','tertiary']);
+    assert.equal(selectWidgetAccounts(four,'active',9,[],[]).length,4);
+    assert.equal(brokerSwapLine(report({recent:[{...move(now,'T'),from:'tertiary',to:'quaternary'}]}),now),'Moved 02:30 · Acct 3 → Acct 4 · T');
+  });
+  test('moves use account names when known, and later-day times carry the day',()=>{
+    assert.equal(brokerSwapLine(report({recent:[move(now,'T')]}),now,{default:'ic45485',tertiary:'lightlab'}),'Moved 02:30 · ic45485 → lightlab · T');
+    assert.equal(istWhen(now,now),'02:30');
+    assert.match(istWhen(now+2*86400_000,now),/^[A-Z][a-z]{2} 02:30$/);
+    assert.match(istWhen(now+9*86400_000,now),/^\d{1,2} [A-Z][a-z]{2} 02:30$/);
+    assert.equal(istWhen(null,now),'unknown');
+    assert.equal(emailName('lab.user@example.com'),'lab.user');assert.equal(emailName(null),null);
   });
   test('r2 S4 old history yields to the soonest future wake and then expires',()=>{
     const status=report({recent:[move(now-3*86400_000)],upcoming:[{kind:'scheduled_resume',title:'Later',account:'default',at:new Date(now+7200_000).toISOString()},{kind:'scheduled_resume',title:'Soonest',account:'secondary',at:new Date(now+3600_000).toISOString()}]});

@@ -1,9 +1,12 @@
 export type WidgetAccount = { id: string };
 export type ClaudeActivity = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
 
+/** Most widget slots per provider: Claude has four Switcher slots, Codex shows three. */
+export const MAX_WIDGET_SLOTS = 4;
+export const CLAUDE_SLOT_IDS = ['default', 'secondary', 'tertiary', 'quaternary'] as const;
 export function selectWidgetAccounts<T extends WidgetAccount>(accounts: T[], mode: 'active' | 'selected' | 'smart', count: number, selectedIds: string[], activeIds: string[]): T[] {
   const ids = mode === 'selected' ? selectedIds : [...activeIds, ...accounts.map(a => a.id)];
-  return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(3, count)));
+  return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(MAX_WIDGET_SLOTS, count)));
 }
 
 export function activeClaudeIds(status: ClaudeActivity | null): string[] {
@@ -62,7 +65,7 @@ export function selectSmartAccounts<T extends WidgetAccount>({ accounts, count, 
   const first = activeIds.find(id => eligible.some(a => a.id === id));
   const ranked = [...(broker?.accounts ?? [])].filter(a => a.rank != null).sort((a,b) => a.rank! - b.rank!).map(a => a.switcherId);
   const priorities = [...ranked,...priorityIds];
-  const desired = [...new Set([...(first ? [first] : []), ...priorities, ...eligible.map(a => a.id)])].filter(id => eligible.some(a => a.id === id)).slice(0,Math.max(1,Math.min(3,count)));
+  const desired = [...new Set([...(first ? [first] : []), ...priorities, ...eligible.map(a => a.id)])].filter(id => eligible.some(a => a.id === id)).slice(0,Math.max(1,Math.min(MAX_WIDGET_SLOTS,count)));
   const immediateKey = JSON.stringify([activeIds[0] ?? '', first ?? '', count, accounts.map(a=>a.id).sort(), limited.map(l=>[l.account.id,l.until]).sort(), broker?.accounts?.map(a=>[a.switcherId,a.limit.state,a.limit.until]).sort() ?? null]);
   const same = (a: string[] | null, b: string[]) => JSON.stringify(a) === JSON.stringify(b);
   const immediate = !previous || previous.immediateKey !== immediateKey;
@@ -74,17 +77,28 @@ export const istTime = (at?: string | number | null): string => {
   if (at == null || !Number.isFinite(typeof at === 'number' ? at : Date.parse(at))) return 'unknown';
   return new Date(at).toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false});
 };
-const accountLabel = (id: string | null) => id === 'default' ? 'Acct 1' : id === 'secondary' ? 'Acct 2' : id === 'tertiary' ? 'Acct 3' : 'account';
-export function brokerSwapLine(status: BrokerStatus, now = Date.now()): string | null {
-  const upcoming = status.upcoming ?? [];
-  const click = upcoming.find(item => item.kind === 'needs_click');
-  if (click) return `Needs your click: ${click.title}`;
+/** IST time; adds the weekday (within 6 days) or the date when the moment is not today in IST. */
+export const istWhen = (at?: string | number | null, now = Date.now()): string => {
+  const ms = at == null ? NaN : typeof at === 'number' ? at : Date.parse(at);
+  if (!Number.isFinite(ms)) return 'unknown';
+  const day = (t: number) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (day(ms) === day(now)) return istTime(ms);
+  const opts: Intl.DateTimeFormatOptions = Math.abs(ms - now) < 6 * 86400_000 ? { weekday: 'short' } : { day: 'numeric', month: 'short' };
+  return `${new Date(ms).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', ...opts })} ${istTime(ms)}`;
+};
+/** The part of an email before the @, used as the account's display name. */
+export const emailName = (email?: string | null): string | null => email?.split('@')[0]?.trim() || null;
+const accountLabel = (id: string | null, names: Record<string, string> = {}) => (id && names[id]) || (CLAUDE_SLOT_IDS.includes(id as typeof CLAUDE_SLOT_IDS[number]) ? `Acct ${CLAUDE_SLOT_IDS.indexOf(id as typeof CLAUDE_SLOT_IDS[number]) + 1}` : 'account');
+/** One footer line: the latest broker move, else the next scheduled resume. Needs-click items are
+ *  deliberately not shown: they are mostly idle subagents on a stopped account that need no action. */
+export function brokerSwapLine(status: BrokerStatus, now = Date.now(), names: Record<string, string> = {}): string | null {
+  const upcoming = (status.upcoming ?? []).filter(item => item.kind !== 'needs_click');
   const recent = [...(status.recent ?? [])].filter(item => item.kind !== 'scheduled'
     && Date.parse(item.at) <= now && now - Date.parse(item.at) < 2 * 3600_000)
     .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))[0];
-  if (recent) return `${recent.kind === 'moved' ? 'Moved' : 'Resumed'} ${istTime(recent.at)} · ${recent.from ? `${accountLabel(recent.from)} → ` : ''}${accountLabel(recent.to)} · ${recent.title}`;
+  if (recent) return `${recent.kind === 'moved' ? 'Moved' : 'Resumed'} ${istTime(recent.at)} · ${recent.from ? `${accountLabel(recent.from, names)} → ` : ''}${accountLabel(recent.to, names)} · ${recent.title}`;
   const next = [...upcoming].filter(item => item.at ? Date.parse(item.at) > now : item.kind === 'pending')
     .sort((a,b)=>(a.at ? Date.parse(a.at) : Infinity)-(b.at ? Date.parse(b.at) : Infinity))[0];
   if (!next) return null;
-  return next.kind === 'scheduled_resume' ? `Resume check ${istTime(next.at)}` : `Pending: ${next.title}`;
+  return next.kind === 'scheduled_resume' ? `Resume check ${istWhen(next.at, now)}` : `Pending: ${next.title}`;
 }

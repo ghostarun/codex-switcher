@@ -240,12 +240,13 @@ impl WidgetSettings {
             || !self.opacity.is_finite() || !(0.4..=1.0).contains(&self.opacity) {
             return Err("Widget size or opacity is outside the supported range".into());
         }
-        for (mode, count, ids, enabled) in [
-            (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex),
-            (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude),
+        // Codex shows up to three accounts; Claude up to one per Switcher slot (four).
+        for (mode, count, ids, enabled, max) in [
+            (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex, 3),
+            (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude, crate::claude_accounts::IDS.len()),
         ] {
-            if !matches!(mode.as_str(), "active" | "selected" | "smart") || !(1..=3).contains(&count) {
-                return Err("Choose one to three accounts and a valid selection mode".into());
+            if !matches!(mode.as_str(), "active" | "selected" | "smart") || !(1..=max).contains(&count) {
+                return Err(format!("Choose one to {max} accounts and a valid selection mode"));
             }
             let unique: std::collections::HashSet<_> = ids.iter().collect();
             if ids.len() > count || unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty())
@@ -2355,9 +2356,16 @@ mod tests {
         assert!(widget.validate().is_ok());
         let saved = serde_json::to_string(&widget).unwrap();
         assert_eq!(widget, serde_json::from_str(&saved).unwrap());
+        widget.codex_account_count = 4;
+        assert!(widget.validate().is_err(), "Codex stays at three");
+        widget.codex_account_count = 3;
         widget.claude_account_count = 4;
+        widget.claude_account_ids.push("quaternary".into());
+        assert!(widget.validate().is_ok(), "all four Claude slots fit");
+        widget.claude_account_count = 5;
         assert!(widget.validate().is_err());
         widget.claude_account_count = 3;
+        widget.claude_account_ids.pop();
         widget.claude_account_ids[1] = "tertiary".into();
         assert!(widget.validate().is_err());
         widget.claude_account_ids = vec!["missing".into()];
