@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub const IDS: [&str; 3] = ["default", "secondary", "tertiary"];
+pub const IDS: [&str; 4] = ["default", "secondary", "tertiary", "quaternary"];
 
 #[derive(Serialize, serde::Deserialize)]
 pub struct ClaudeAccount {
@@ -16,7 +16,7 @@ pub struct ClaudeAccount {
 fn resolve_root(home: &Path, id: &str) -> Result<PathBuf, String> {
     match id {
         "default" => Ok(home.join(".claude")),
-        "secondary" | "tertiary" => Ok(home.join(".codex-switcher/claude-accounts").join(id)),
+        "secondary" | "tertiary" | "quaternary" => Ok(home.join(".codex-switcher/claude-accounts").join(id)),
         _ => Err("Unknown Claude account".into()),
     }
 }
@@ -53,7 +53,8 @@ mod tests {
         assert_eq!(resolve_root(home, "default").unwrap(), home.join(".claude"));
         assert_eq!(resolve_root(home, "secondary").unwrap(), home.join(".codex-switcher/claude-accounts/secondary"));
         assert_eq!(resolve_root(home, "tertiary").unwrap(), home.join(".codex-switcher/claude-accounts/tertiary"));
-        assert_eq!(IDS, ["default", "secondary", "tertiary"]);
+        assert_eq!(resolve_root(home, "quaternary").unwrap(), home.join(".codex-switcher/claude-accounts/quaternary"));
+        assert_eq!(IDS, ["default", "secondary", "tertiary", "quaternary"]);
         assert!(resolve_root(home, "../default").is_err());
         // The process environment is not consulted, even when it names another slot.
         std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".codex-switcher/claude-accounts/secondary"));

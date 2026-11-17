@@ -1,9 +1,12 @@
 export type WidgetAccount = { id: string };
 export type ClaudeActivity = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
 
+/** Most widget slots per provider: Claude has four Switcher slots, Codex shows three. */
+export const MAX_WIDGET_SLOTS = 4;
+export const CLAUDE_SLOT_IDS = ['default', 'secondary', 'tertiary', 'quaternary'] as const;
 export function selectWidgetAccounts<T extends WidgetAccount>(accounts: T[], mode: 'active' | 'selected' | 'smart', count: number, selectedIds: string[], activeIds: string[]): T[] {
   const ids = mode === 'selected' ? selectedIds : [...activeIds, ...accounts.map(a => a.id)];
-  return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(3, count)));
+  return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(MAX_WIDGET_SLOTS, count)));
 }
 
 export function activeClaudeIds(status: ClaudeActivity | null): string[] {
@@ -62,7 +65,7 @@ export function selectSmartAccounts<T extends WidgetAccount>({ accounts, count, 
   const first = activeIds.find(id => eligible.some(a => a.id === id));
   const ranked = [...(broker?.accounts ?? [])].filter(a => a.rank != null).sort((a,b) => a.rank! - b.rank!).map(a => a.switcherId);
   const priorities = [...ranked,...priorityIds];
-  const desired = [...new Set([...(first ? [first] : []), ...priorities, ...eligible.map(a => a.id)])].filter(id => eligible.some(a => a.id === id)).slice(0,Math.max(1,Math.min(3,count)));
+  const desired = [...new Set([...(first ? [first] : []), ...priorities, ...eligible.map(a => a.id)])].filter(id => eligible.some(a => a.id === id)).slice(0,Math.max(1,Math.min(MAX_WIDGET_SLOTS,count)));
   const immediateKey = JSON.stringify([activeIds[0] ?? '', first ?? '', count, accounts.map(a=>a.id).sort(), limited.map(l=>[l.account.id,l.until]).sort(), broker?.accounts?.map(a=>[a.switcherId,a.limit.state,a.limit.until]).sort() ?? null]);
   const same = (a: string[] | null, b: string[]) => JSON.stringify(a) === JSON.stringify(b);
   const immediate = !previous || previous.immediateKey !== immediateKey;
@@ -85,7 +88,7 @@ export const istWhen = (at?: string | number | null, now = Date.now()): string =
 };
 /** The part of an email before the @, used as the account's display name. */
 export const emailName = (email?: string | null): string | null => email?.split('@')[0]?.trim() || null;
-const accountLabel = (id: string | null, names: Record<string, string> = {}) => (id && names[id]) || (id === 'default' ? 'Acct 1' : id === 'secondary' ? 'Acct 2' : id === 'tertiary' ? 'Acct 3' : 'account');
+const accountLabel = (id: string | null, names: Record<string, string> = {}) => (id && names[id]) || (CLAUDE_SLOT_IDS.includes(id as typeof CLAUDE_SLOT_IDS[number]) ? `Acct ${CLAUDE_SLOT_IDS.indexOf(id as typeof CLAUDE_SLOT_IDS[number]) + 1}` : 'account');
 /** One footer line: the latest broker move, else the next scheduled resume. Needs-click items are
  *  deliberately not shown: they are mostly idle subagents on a stopped account that need no action. */
 export function brokerSwapLine(status: BrokerStatus, now = Date.now(), names: Record<string, string> = {}): string | null {

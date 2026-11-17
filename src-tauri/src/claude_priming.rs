@@ -27,7 +27,7 @@ pub fn owns_local_profiles(remote_mode: &str) -> bool {
 fn state_path(base: &Path, id: &str) -> Result<PathBuf, String> {
     match id {
         "default" => Ok(base.join("claude-priming.json")),
-        "secondary" | "tertiary" => Ok(base.join(format!("claude-priming-{id}.json"))),
+        "secondary" | "tertiary" | "quaternary" => Ok(base.join(format!("claude-priming-{id}.json"))),
         _ => Err("Unknown Claude account".into()),
     }
 }
@@ -232,6 +232,8 @@ mod tests {
         let p1 = state_path(&base, "default").unwrap(); let p2 = state_path(&base, "secondary").unwrap();
         let p3 = state_path(&base, "tertiary").unwrap();
         assert_ne!(p1, p3); assert_ne!(p2, p3);
+        let p4 = state_path(&base, "quaternary").unwrap();
+        assert_eq!(p4, base.join("claude-priming-quaternary.json")); assert!(state_path(&base, "quinary").is_err());
         let mut third = State::default();
         assert!(prime_if_due(&p3, &mut third, &u, now, || async { Ok(()) }).await.unwrap());
         assert_ne!(p1, p2);

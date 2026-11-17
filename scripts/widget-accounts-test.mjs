@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
@@ -58,6 +58,13 @@ try {
     assert.equal(brokerSwapLine(report({recent:[move(now)],upcoming:[click]}),now),'Moved 02:30 · Acct 1 → Acct 3 · Implant planning and widget integration');
     assert.equal(brokerSwapLine(report({recent:[move(now-3*86400_000)],upcoming:[click]}),now),null);
     assert.equal(brokerSwapLine(report({upcoming:[click,{kind:'scheduled_resume',title:'T',account:'default',at:new Date(now+60_000).toISOString()}]}),now),'Resume check 02:31');
+  });
+  test('a fourth Claude slot is listed, labelled and fits in the widget',()=>{
+    assert.deepEqual([...CLAUDE_SLOT_IDS],['default','secondary','tertiary','quaternary']);
+    const four=CLAUDE_SLOT_IDS.map(id=>({id}));
+    assert.deepEqual(ids(selectWidgetAccounts(four,'active',4,[],['quaternary'])),['quaternary','default','secondary','tertiary']);
+    assert.equal(selectWidgetAccounts(four,'active',9,[],[]).length,4);
+    assert.equal(brokerSwapLine(report({recent:[{...move(now,'T'),from:'tertiary',to:'quaternary'}]}),now),'Moved 02:30 · Acct 3 → Acct 4 · T');
   });
   test('moves use account names when known, and later-day times carry the day',()=>{
     assert.equal(brokerSwapLine(report({recent:[move(now,'T')]}),now,{default:'ic45485',tertiary:'lightlab'}),'Moved 02:30 · ic45485 → lightlab · T');
