@@ -77,6 +77,51 @@ pub async fn get_last_claude_usage(account_id: Option<String>) -> Result<Option<
 /// While Anthropic says "retry after", do not ask again, even when forced.
 static RETRY_UNTIL: OnceLock<std::sync::Mutex<HashMap<PathBuf, Instant>>> = OnceLock::new();
 
+/// Live plan for one login. The login file keeps the plan and tier from sign-in time, so a seat
+/// change (for example Max 5x back to a standard Team seat) never reaches it until a re-login.
+#[derive(Clone, Debug, PartialEq)]
+struct Profile {
+    plan: String,
+    tier: Option<String>,
+}
+
+fn profile_from(body: &Value) -> Option<Profile> {
+    let org = body.get("organization").filter(|v| v.is_object())?;
+    let kind = org["organization_type"].as_str().filter(|s| !s.is_empty())?;
+    Some(Profile {
+        plan: kind.strip_prefix("claude_").unwrap_or(kind).to_string(),
+        tier: org["rate_limit_tier"].as_str().filter(|s| !s.is_empty()).map(String::from),
+    })
+}
+
+type ProfileCache = std::sync::Mutex<HashMap<PathBuf, (Instant, Option<Profile>)>>;
+static PROFILES: OnceLock<ProfileCache> = OnceLock::new();
+
+/// One profile call per login per hour (ten minutes after a failure). Any failure means the
+/// caller keeps the plan from the login file.
+async fn live_profile(root: &Path, token: &str) -> Option<Profile> {
+    let cache = PROFILES.get_or_init(Default::default);
+    if let Some((at, cached)) = cache.lock().ok().and_then(|m| m.get(root).cloned()) {
+        let ttl = if cached.is_some() { 3600 } else { 600 };
+        if at.elapsed() < Duration::from_secs(ttl) { return cached; }
+    }
+    let fetched = async {
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build().ok()?
+            .get("https://api.anthropic.com/api/oauth/profile")
+            .bearer_auth(token)
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .header("User-Agent", "claude-code/2.0")
+            .send().await.ok()?;
+        if !response.status().is_success() { return None; }
+        profile_from(&response.json::<Value>().await.ok()?)
+    }.await;
+    if let Ok(mut m) = cache.lock() { m.insert(root.to_path_buf(), (Instant::now(), fetched.clone())); }
+    fetched
+}
+
 fn windows(body: &Value) -> Vec<Window> {
     let mut result = Vec::new();
     // Current usage responses describe model scopes explicitly. Do not infer a
@@ -215,6 +260,7 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
         if windows.is_empty() {
             return Err("Claude has not supplied quota data for this login".into());
         }
+        let profile = live_profile(root, token).await;
         let account = account_name(root, &crate::claude_accounts::config_dir("default")?, &home).await;
         let session = body["limits"].as_array().and_then(|v|v.iter().find(|w|w["kind"]=="session"));
         let weekly = body["limits"].as_array().and_then(|v|v.iter().find(|w|w["kind"]=="weekly_all"));
@@ -224,11 +270,13 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
             session_used_percent: session.map(|v|&v["percent"]).unwrap_or(&body["five_hour"]["utilization"]).as_f64(),
             weekly_available: weekly.map(|v|&v["percent"]).unwrap_or(&body["seven_day"]["utilization"]).as_f64().is_some_and(|p|p.is_finite() && (0.0..100.0).contains(&p)),
             account,
-            plan: oauth["subscriptionType"]
-                .as_str()
-                .unwrap_or("subscription")
-                .into(),
-            rate_limit_tier: oauth["rateLimitTier"].as_str().map(String::from),
+            plan: profile.as_ref().map(|p| p.plan.clone()).unwrap_or_else(|| {
+                oauth["subscriptionType"].as_str().unwrap_or("subscription").into()
+            }),
+            rate_limit_tier: match &profile {
+                Some(p) if p.tier.is_some() => p.tier.clone(),
+                _ => oauth["rateLimitTier"].as_str().map(String::from),
+            },
             windows,
             updated_at: chrono::Utc::now().to_rfc3339(),
             credits: credits(&body),
@@ -244,6 +292,21 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_plan_and_tier_come_from_the_live_organization() {
+        // Real shape for a standard Team seat whose login file still said "max 5x".
+        let team = serde_json::json!({"organization": {"organization_type": "claude_team", "rate_limit_tier": "default_raven"}});
+        assert_eq!(profile_from(&team), Some(Profile { plan: "team".into(), tier: Some("default_raven".into()) }));
+        let max = serde_json::json!({"organization": {"organization_type": "claude_max", "rate_limit_tier": "default_claude_max_5x"}});
+        assert_eq!(profile_from(&max).unwrap().tier.as_deref(), Some("default_claude_max_5x"));
+        let no_tier = serde_json::json!({"organization": {"organization_type": "claude_pro"}});
+        assert_eq!(profile_from(&no_tier), Some(Profile { plan: "pro".into(), tier: None }));
+        // Anything unusable must fall back to the login file, never invent a plan.
+        assert_eq!(profile_from(&serde_json::json!({})), None);
+        assert_eq!(profile_from(&serde_json::json!({"organization": null})), None);
+        assert_eq!(profile_from(&serde_json::json!({"organization": {"organization_type": ""}})), None);
+    }
+
     #[test]
     fn credits_state_comes_only_from_reported_extra_usage() {
         assert_eq!(credits(&serde_json::json!({})), None);
