@@ -2,8 +2,8 @@ export type WidgetAccount = { id: string };
 export type ClaudeActivity = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
 
 /** Most widget slots per provider: Claude has five Switcher slots, Codex shows three. */
-export const MAX_WIDGET_SLOTS = 5;
-export const CLAUDE_SLOT_IDS = ['default', 'secondary', 'tertiary', 'quaternary', 'quinary'] as const;
+export const MAX_WIDGET_SLOTS = 6;
+export const CLAUDE_SLOT_IDS = ['default', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary'] as const;
 export function selectWidgetAccounts<T extends WidgetAccount>(accounts: T[], mode: 'active' | 'selected' | 'smart', count: number, selectedIds: string[], activeIds: string[]): T[] {
   const ids = mode === 'selected' ? selectedIds : [...activeIds, ...accounts.map(a => a.id)];
   return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(MAX_WIDGET_SLOTS, count)));
