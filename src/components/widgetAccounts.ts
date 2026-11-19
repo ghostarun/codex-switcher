@@ -26,7 +26,40 @@ export type BrokerStatus = { available: boolean; reason?: string; generatedAt?: 
   upcoming?: { kind: 'scheduled_resume' | 'needs_click' | 'pending'; title: string; account: string | null; at: string | null }[] };
 export type SlotUsage = { id: string; left5?: number; left7?: number; reset5?: number | null; reset7?: number | null };
 export type SmartState = { ids: string[]; pending: string[] | null; immediateKey: string };
-export type LimitedAccount<T> = { account: T; until: number | null };
+export type LimitKind = '5h' | '7d' | 'stop';
+export type LimitedAccount<T> = { account: T; until: number | null; kind: LimitKind };
+
+/** A window counts as spent at 0% left (weekly: at 1%, matching the broker's 99%-used stop) until its reset passes. */
+const spent = (left: number | undefined, reset: number | null | undefined, floor: number, now: number) =>
+  left != null && left <= floor && (reset == null || reset * 1000 > now);
+
+/** Which limit keeps an account out now, and when it is back (epoch seconds). The weekly limit outranks the 5h one. */
+export function limitOut(u: Omit<SlotUsage, 'id'> | undefined, now = Date.now()): { kind: '5h' | '7d'; until: number | null } | null {
+  if (!u) return null;
+  const week = spent(u.left7, u.reset7, 1, now), five = spent(u.left5, u.reset5, 0, now);
+  if (!week && !five) return null;
+  const times = [week ? u.reset7 : null, five ? u.reset5 : null].filter((n): n is number => n != null && Number.isFinite(n));
+  return { kind: week ? '7d' : '5h', until: times.length ? Math.max(...times) : null };
+}
+
+/** Headroom that can really be used now: the 5h window only counts while the weekly window has room. */
+export function usableLeft(u: Omit<SlotUsage, 'id'> | undefined, now = Date.now()): number {
+  if (!u || limitOut(u, now)) return 0;
+  const live = (left: number | undefined, reset: number | null | undefined) => left == null ? 100 : reset != null && reset * 1000 <= now ? 100 : left;
+  return Math.max(0, Math.min(100, live(u.left5, u.reset5), live(u.left7, u.reset7)));
+}
+
+type ClaudeWindowLike = { label: string; used_percent: number; resets_at?: string | null };
+/** Claude usage windows → slot usage (session and the all-models weekly window). */
+export function claudeSlotUsage(id: string, usage: { windows: ClaudeWindowLike[] } | null | undefined): SlotUsage {
+  const session = usage?.windows.find(w => w.label.startsWith('Session'));
+  const weekly = usage?.windows.find(w => w.label === 'Weekly · all models');
+  const reset = (s?: string | null) => s && Number.isFinite(Date.parse(s)) ? Date.parse(s) / 1000 : null;
+  return { id, left5: session ? 100 - session.used_percent : undefined, left7: weekly ? 100 - weekly.used_percent : undefined, reset5: reset(session?.resets_at), reset7: reset(weekly?.resets_at) };
+}
+
+/** Soonest return first; unknown return times last. */
+export const byReturn = <L extends { until: number | null }>(a: L, b: L) => (a.until ?? Infinity) - (b.until ?? Infinity);
 
 export function freshBroker(status: BrokerStatus | null, now = Date.now()): BrokerStatus | null {
   const age = now - Date.parse(status?.generatedAt ?? '');
@@ -51,16 +84,13 @@ export function selectSmartAccounts<T extends WidgetAccount>({ accounts, count, 
   const limited: LimitedAccount<T>[] = [];
   for (const account of accounts) {
     const b = broker?.accounts?.find(a => a.switcherId === account.id);
-    const u = usage.find(a => a.id === account.id);
-    const blocking = (left?: number, reset?: number | null) => left != null && left <= 0 && (reset == null || reset * 1000 > now);
-    const usageBlocked = u != null && (blocking(u.left5,u.reset5) || blocking(u.left7,u.reset7));
-    const blocked = b?.limit.state === 'stopped' || (b?.limit.state !== 'available' && usageBlocked);
-    if (blocked) {
-      const times = [blocking(u?.left5,u?.reset5) ? u?.reset5 : null, blocking(u?.left7,u?.reset7) ? u?.reset7 : null].filter((n): n is number => n != null && Number.isFinite(n));
-      const at = b?.limit.until ? Date.parse(b.limit.until) / 1000 : null;
-      limited.push({account,until:b?.limit.state === 'stopped' ? at != null && Number.isFinite(at) ? at : null : times.length ? Math.max(...times) : null});
-    }
+    const out = limitOut(usage.find(a => a.id === account.id), now);
+    if (b?.limit.state === 'stopped') {
+      const at = b.limit.until ? Date.parse(b.limit.until) / 1000 : NaN;
+      limited.push({account, until: Number.isFinite(at) ? at : out?.until ?? null, kind: out?.kind ?? 'stop'});
+    } else if (b?.limit.state !== 'available' && out) limited.push({account, until: out.until, kind: out.kind});
   }
+  limited.sort(byReturn);
   const eligible = accounts.filter(a => !limited.some(l => l.account.id === a.id));
   const first = activeIds.find(id => eligible.some(a => a.id === id));
   const ranked = [...(broker?.accounts ?? [])].filter(a => a.rank != null).sort((a,b) => a.rank! - b.rank!).map(a => a.switcherId);

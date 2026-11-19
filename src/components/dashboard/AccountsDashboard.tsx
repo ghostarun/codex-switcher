@@ -20,6 +20,7 @@ import {
   ExpiryEditor, MimoCookieEditor, PrimingEditor, WidgetIdentityEditor,
   accountExpiryInfo, isMimoRelay, primingWindowKind, relayLink,
 } from '../AccountEditors';
+import { limitOut, usableLeft, claudeSlotUsage, istWhen, type SlotUsage } from '../widgetAccounts';
 import './AccountsDashboard.css';
 
 type Props = {
@@ -145,14 +146,20 @@ function GlanceStrip({ accounts, now, next, twoPc, priming, claude, handoff }: {
   };
   const overrideValue = preview?.override_id && preview.candidates.some(c => c.id === preview.override_id && c.override_allowed) ? preview.override_id : '';
 
-  const codex = accounts.filter(a => effectiveKind(a) === 'chatgpt_oauth').map(a => ({ a, w: codexWindows(a.cached_quota, now) })).filter(x => x.w);
-  const fiveSum = codex.reduce((s, x) => s + x.w!.five, 0);
+  // Pools count only usable headroom: an account out for the week adds nothing, whatever its 5h window shows.
+  const codex = accounts.filter(a => effectiveKind(a) === 'chatgpt_oauth').map(a => ({ a, w: codexWindows(a.cached_quota, now) })).filter(x => x.w)
+    .map(x => { const u = codexSlotUsage(x.w!); return { ...x, usable: usableLeft(u, now), out: limitOut(u, now) }; });
+  const fiveSum = codex.reduce((s, x) => s + x.usable, 0);
+  const codexWeekOut = codex.filter(x => x.out?.kind === '7d').length;
   const weekly = codex.filter(x => x.w!.week != null);
   const weekSum = weekly.reduce((s, x) => s + x.w!.week!, 0);
   const lowCount = codex.filter(x => x.w!.five <= 10).length;
 
-  const signedIn = claude.map(s => ({ s, w: claudeSession(s.usage) })).filter(x => x.w);
-  const claudeSum = signedIn.reduce((s, x) => s + Math.max(0, 100 - x.w!.used_percent), 0);
+  const signedIn = claude.map(s => ({ s, w: claudeSession(s.usage) })).filter(x => x.w)
+    .map(x => { const u = claudeSlotUsage(x.s.account.id, x.s.usage); return { ...x, usable: usableLeft(u, now), out: limitOut(u, now) }; });
+  const claudeSum = signedIn.reduce((s, x) => s + x.usable, 0);
+  const claudeWeekOut = signedIn.filter(x => x.out?.kind === '7d');
+  const nextBack = (list: { out: ReturnType<typeof limitOut> }[]) => list.map(x => x.out?.until).filter((n): n is number => n != null).sort((a, b) => a - b)[0];
 
   const heartbeatAge = priming?.monitor.last_check_at ? now - Date.parse(priming.monitor.last_check_at) : Infinity;
   const watchdog = !priming ? 'Checking…'
@@ -180,15 +187,17 @@ function GlanceStrip({ accounts, now, next, twoPc, priming, claude, handoff }: {
     </div>
 
     <div className="dash-g">
-      <div className="dash-k"><span>Codex pool · 5h</span><span>{Math.round(fiveSum)} / {codex.length * 100}%</span></div>
-      <Pool parts={codex.map(x => ({ key: x.a.id, value: x.w!.five, tone: toneFor(x.w!.five), title: `${x.a.name}: ${Math.round(x.w!.five)}%` }))} total={codex.length * 100} />
-      <div className="dash-sub">{weekly.length ? `Weekly ${Math.round(weekSum)} / ${weekly.length * 100}%` : 'No weekly data'}{lowCount ? ` · ${lowCount} low` : ''}</div>
+      <div className="dash-k"><span title="5h headroom that weekly limits allow">Codex pool · usable</span><span>{Math.round(fiveSum)} / {codex.length * 100}%</span></div>
+      <Pool parts={codex.map(x => ({ key: x.a.id, value: x.usable, tone: toneFor(x.usable), title: `${x.a.name}: ${Math.round(x.usable)}% usable${x.out ? ` · ${x.out.kind === '7d' ? 'out for the week' : '5h limit'}` : ''}` }))} total={codex.length * 100} />
+      <div className="dash-sub">{weekly.length ? `Weekly ${Math.round(weekSum)} / ${weekly.length * 100}%` : 'No weekly data'}{codexWeekOut ? <span className="bad"> · {codexWeekOut} out for the week</span> : lowCount ? ` · ${lowCount} low` : ''}</div>
     </div>
 
     <div className="dash-g">
-      <div className="dash-k"><span>Claude pool · 5h</span><span>{signedIn.length ? `${Math.round(claudeSum)} / ${claude.length * 100}%` : '—'}</span></div>
-      <Pool claude parts={signedIn.map(x => ({ key: x.s.account.id, value: Math.max(0, 100 - x.w!.used_percent), tone: toneFor(100 - x.w!.used_percent), title: `${x.s.account.label}: ${Math.round(100 - x.w!.used_percent)}%` }))} total={Math.max(1, claude.length) * 100} />
-      <div className="dash-sub">{signedIn.length}/{claude.length} signed in · handoff {handoff == null ? '…' : handoff ? 'on at 10%' : 'off'}</div>
+      <div className="dash-k"><span title="5h headroom that weekly limits allow">Claude pool · usable</span><span>{signedIn.length ? `${Math.round(claudeSum)} / ${claude.length * 100}%` : '—'}</span></div>
+      <Pool claude parts={signedIn.map(x => ({ key: x.s.account.id, value: x.usable, tone: toneFor(x.usable), title: `${x.s.account.label}: ${Math.round(x.usable)}% usable${x.out ? ` · ${x.out.kind === '7d' ? 'out for the week' : '5h limit'}` : ''}` }))} total={Math.max(1, claude.length) * 100} />
+      <div className="dash-sub">{signedIn.length}/{claude.length} signed in{claudeWeekOut.length
+        ? <span className="bad"> · {claudeWeekOut.length} out for the week{nextBack(claudeWeekOut) ? `, first back ${istWhen(nextBack(claudeWeekOut)! * 1000, now)}` : ''}</span>
+        : ` · handoff ${handoff == null ? '…' : handoff ? 'on at 10%' : 'off'}`}</div>
     </div>
 
     <div className="dash-g">
@@ -208,6 +217,19 @@ function Pool({ parts, total, claude }: { parts: { key: string; value: number; t
 }
 
 const short = (name: string) => name.replace(/@.*$/, '');
+
+const codexSlotUsage = (w: NonNullable<ReturnType<typeof codexWindows>>): Omit<SlotUsage, 'id'> =>
+  ({ left5: w.five, left7: w.week ?? undefined, reset5: w.fiveReset ? w.fiveReset / 1000 : null, reset7: w.weekReset ? w.weekReset / 1000 : null });
+
+/** Card banner for an account at a limit: which limit, and when it is back (IST, highlighted). */
+function OutBanner({ out, now }: { out: ReturnType<typeof limitOut>; now: number }) {
+  if (!out) return null;
+  const at = out.until != null ? out.until * 1000 : null;
+  return <div className={`dash-out ${out.kind === '7d' ? 'week' : 'five'}`} role="status">
+    <b>{out.kind === '7d' ? 'Out for the week' : '5h limit reached'}</b>
+    <span className="eta" title={at ? new Date(at).toLocaleString() : 'Reset time unknown'}>back {at ? istWhen(at, now) : 'time unknown'}{at ? <small> · in {countdown(at, now)}</small> : null}</span>
+  </div>;
+}
 
 // ---------------- Meter ----------------
 
@@ -245,6 +267,7 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
   const unusable = isUnusable(account);
   const low = !!w && (w.five <= 10 || (w.week != null && w.week <= 10));
   const switchUnavailable = unusable || !w || w.five <= 0 || (w.week != null && w.week <= 0);
+  const out = w && !unusable ? limitOut(codexSlotUsage(w), now) : null;
 
   const peer = twoPc?.enabled && twoPc.peer ? twoPc.peer : null;
   const onPeer = !!peer && (peer.live_accounts.some(l => l.account.name === account.name) || peer.selected?.name === account.name);
@@ -315,7 +338,7 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
   const needsLogin = subscription && !account.is_banned && (account.is_logged_out || account.is_token_invalid);
   const plan = w?.plan ? w.plan.toUpperCase() : kind === 'relay' ? 'RELAY' : kind === 'openai_key' ? 'API' : kind === 'antigravity_oauth' ? 'GOOGLE' : '';
 
-  return <article className={`dash-card ${current ? 'current' : ''} ${low || unusable ? 'low' : ''}`}>
+  return <article className={`dash-card ${current ? 'current' : ''} ${low || unusable ? 'low' : ''} ${out ? `out-${out.kind}` : ''}`}>
     <div className="dash-top">
       <span className="dash-av">{account.name.charAt(0).toUpperCase()}</span>
       <span className="dash-name" title={account.name}>{account.name}</span>
@@ -330,6 +353,7 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
       {googleCurrent && <span className="dash-b cur">Google current</span>}
       {expiry.badge && <button type="button" className={`dash-b ${expiry.tone === 'expired' ? 'bad' : 'warn'} clickable`} title={expiry.title} onClick={() => setDialog('expiry')}>📅 {expiry.badge}</button>}
     </div>
+    <OutBanner out={out} now={now} />
     {w ? <div className="dash-meters">
       <Meter label="5h" left={w.five} reset={countdown(w.fiveReset, now)} tone={toneFor(w.five)} />
       {w.week != null && <Meter label="7d" left={w.week} reset={countdown(w.weekReset, now)} tone={toneFor(w.week)} />}
@@ -476,8 +500,9 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
   const session = claudeSession(usage);
   const sessionLeft = session ? Math.max(0, 100 - session.used_percent) : null;
   const claudePriming = (priming?.claude_accounts ?? []).find(p => p.profile_id === account.id) ?? (priming?.claude_accounts ?? [])[index];
+  const out = usage ? limitOut(claudeSlotUsage(account.id, usage), now) : null;
 
-  return <article className={`dash-card claude ${t3Badge ? 'current' : ''} ${sessionLeft != null && sessionLeft <= 10 ? 'low' : ''}`}>
+  return <article className={`dash-card claude ${t3Badge ? 'current' : ''} ${sessionLeft != null && sessionLeft <= 10 ? 'low' : ''} ${out ? `out-${out.kind}` : ''}`}>
     <div className="dash-top">
       <span className="dash-av">{index + 1}</span>
       <span className="dash-name" title={usage?.account ?? account.label}>{account.label}{usage?.account ? ` · ${usage.account}` : ''}</span>
@@ -486,6 +511,7 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
       {usage?.credits && <ClaudeCreditsChip credits={usage.credits} />}
       {overrides.length > 0 && <span className="dash-b warn" title={`This account's settings.json sets ${overrides.join(', ')}. That can replace the subscription login with an API key or another endpoint, so usage billed there is not on this subscription. Read-only: nothing here is changed.`}>⚠ {overrides.length === 1 ? overrides[0] : `${overrides.length} auth overrides`}</span>}
     </div>
+    <OutBanner out={out} now={now} />
     {duplicateOf && <div className="dash-sub bad" role="alert" title="Two slots on one login share one quota. Re-login this slot with a different Claude account.">Same Claude login as {duplicateOf} — counted twice. Re-login with a different account.</div>}
     {signingIn && <div className="dash-placeholder">Finish Claude sign-in in your browser…</div>}
     {!signingIn && usage && <div className="dash-meters">

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
@@ -103,6 +103,25 @@ try {
     const unranked=accounts.map(a=>({switcherId:a.id,rank:null,limit:{state:'available',until:null}}));
     assert.deepEqual(ids(selectSmartAccounts({...opts,broker:report({accounts:unranked})}).accounts),['tertiary','secondary']);
     assert.deepEqual(ids(selectSmartAccounts({...opts,count:3,broker:report({accounts:unranked.map(a=>({...a,rank:a.switcherId==='secondary'?1:null}))})}).accounts),['secondary','tertiary','default']);
+  });
+  test('weekly limits: which limit is out, usable headroom and soonest-back order',()=>{
+    const h=3600_000, s=t=>t/1000;
+    assert.deepEqual(limitOut({left5:100,left7:0,reset7:s(now+90*h)},now),{kind:'7d',until:s(now+90*h)},'weekly out even with a full 5h window');
+    assert.deepEqual(limitOut({left5:0,left7:40,reset5:s(now+h)},now),{kind:'5h',until:s(now+h)});
+    assert.equal(limitOut({left5:0,left7:1,reset5:s(now+h),reset7:s(now+50*h)},now).kind,'7d','weekly outranks 5h; 1% weekly counts as spent');
+    assert.equal(limitOut({left5:0,left7:1,reset5:s(now+h),reset7:s(now+50*h)},now).until,s(now+50*h),'back when the later limit resets');
+    assert.equal(limitOut({left5:100,left7:0,reset7:s(now-h)},now),null,'a passed weekly reset is not out');
+    assert.equal(usableLeft({left5:100,left7:0,reset7:s(now+90*h)},now),0,'out for the week adds nothing to the pool');
+    assert.equal(usableLeft({left5:90,left7:20,reset7:s(now+90*h)},now),20,'5h headroom capped by weekly');
+    assert.equal(usableLeft({left5:3,left7:0,reset5:s(now-h),reset7:s(now-h)},now),100,'both windows reset since the reading');
+    const u=claudeSlotUsage('x',{windows:[{label:'Session · 5 hours',used_percent:10,resets_at:new Date(now+h).toISOString()},{label:'Weekly · all models',used_percent:100,resets_at:new Date(now+30*h).toISOString()},{label:'Weekly · Fable',used_percent:5}]});
+    assert.deepEqual(u,{id:'x',left5:90,left7:0,reset5:s(now+h),reset7:s(now+30*h)});
+    const accts=['a','b','c','d'].map(id=>({id}));
+    const r=selectSmartAccounts({accounts:accts,count:4,activeIds:[],priorityIds:[],now,usage:[
+      {id:'a',left5:100,left7:0,reset7:s(now+80*h)},{id:'b',left5:0,left7:50,reset5:s(now+2*h)},{id:'c',left5:100,left7:0},{id:'d',left5:80,left7:80}]});
+    assert.deepEqual(r.limited.map(l=>[l.account.id,l.kind]),[['b','5h'],['a','7d'],['c','7d']],'soonest back first, unknown last');
+    assert.deepEqual(ids(r.accounts),['d']);
+    assert.deepEqual([{until:null},{until:5},{until:2}].sort(byReturn),[{until:2},{until:5},{until:null}]);
   });
   test('r2 N2 upcoming text skips past wakes and does not promise a destination',()=>{
     const status=report({upcoming:[{kind:'scheduled_resume',title:'Past',account:'default',at:new Date(now-1000).toISOString()},{kind:'scheduled_resume',title:'Future',account:'tertiary',at:new Date(now+60_000).toISOString()}]});

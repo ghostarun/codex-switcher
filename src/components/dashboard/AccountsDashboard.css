@@ -55,6 +55,17 @@
 .dash-card.current { border-color: color-mix(in srgb, var(--d-ok) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-ok); }
 .dash-card.low { box-shadow: inset 3px 0 0 var(--d-bad); }
 .dash-card.claude.current { border-color: color-mix(in srgb, var(--d-claude) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-claude); }
+/* At a limit: weekly = red edge, dimmed meters; 5h = amber edge. The return time is the highlight. */
+.dash-card.out-7d { border-color: color-mix(in srgb, var(--d-bad) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-bad); background: color-mix(in srgb, var(--d-bad) 5%, var(--d-panel)); }
+.dash-card.out-7d .dash-meters { opacity: .55; }
+.dash-card.out-5h { box-shadow: inset 3px 0 0 var(--d-warn); }
+.dash-out { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 5px 8px; border-radius: 6px; font-size: 12px; }
+.dash-out b { font-weight: 700; }
+.dash-out .eta { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dash-out .eta small { font-weight: 500; opacity: .8; font-size: 11px; }
+.dash-out.week { background: color-mix(in srgb, var(--d-bad) 14%, transparent); color: var(--d-bad); }
+.dash-out.week .eta { color: var(--d-text); background: color-mix(in srgb, var(--d-bad) 28%, transparent); padding: 1px 6px; border-radius: 4px; }
+.dash-out.five { background: color-mix(in srgb, var(--d-warn) 12%, transparent); color: var(--d-warn); }
 .dash-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dash-av { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none;
   background: color-mix(in srgb, var(--d-ok) 15%, transparent); color: var(--d-ok); }
