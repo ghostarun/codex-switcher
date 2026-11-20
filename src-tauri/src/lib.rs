@@ -6618,7 +6618,10 @@ pub fn run() {
                     // The launcher looks for this marker before it signals a running copy.
                     println!("codex-switcher:show-on-usr1 ready");
                     while usr1.recv().await.is_some() {
-                        crate::tray::show_main_window_from_cmd(&handle);
+                        // GTK window calls are only safe on the main thread; a call from
+                        // this task crashed the app (SIGSEGV, 20 Nov 2026).
+                        let main = handle.clone();
+                        let _ = handle.run_on_main_thread(move || crate::tray::show_main_window_from_cmd(&main));
                     }
                 });
             }
