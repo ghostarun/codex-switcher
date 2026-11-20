@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, claudeSlotNumber, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
@@ -64,6 +64,13 @@ try {
     const four=CLAUDE_SLOT_IDS.map(id=>({id}));
     assert.deepEqual(ids(selectWidgetAccounts(four,'active',4,[],['quaternary'])),['quaternary','default','secondary','tertiary']);
     assert.equal(selectWidgetAccounts(four,'active',9,[],[]).length,6);
+  });
+  test('added Claude slots keep their own number and the widget holds them all',()=>{
+    assert.deepEqual(['default','senary','account-7','account-12','account-07','account-6','account-100','x',null].map(claudeSlotNumber),[1,6,7,12,null,null,null,null,null]);
+    const eight=[...CLAUDE_SLOT_IDS,'account-7','account-8'].map(id=>({id}));
+    assert.deepEqual(ids(selectWidgetAccounts(eight,'active',8,[],['account-8'])).slice(0,2),['account-8','default']);
+    assert.equal(selectWidgetAccounts(eight,'active',8,[],[]).length,8);
+    assert.equal(brokerSwapLine(report({recent:[{...move(now,'T'),from:'senary',to:'account-7'}]}),now),'Moved 02:30 · Acct 6 → Acct 7 · T');
     assert.equal(brokerSwapLine(report({recent:[{...move(now,'T'),from:'tertiary',to:'quaternary'}]}),now),'Moved 02:30 · Acct 3 → Acct 4 · T');
   });
   test('moves use account names when known, and later-day times carry the day',()=>{

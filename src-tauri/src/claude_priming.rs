@@ -27,7 +27,7 @@ pub fn owns_local_profiles(remote_mode: &str) -> bool {
 fn state_path(base: &Path, id: &str) -> Result<PathBuf, String> {
     match id {
         "default" => Ok(base.join("claude-priming.json")),
-        "secondary" | "tertiary" | "quaternary" | "quinary" | "senary" => Ok(base.join(format!("claude-priming-{id}.json"))),
+        _ if crate::claude_accounts::is_slot_id(id) => Ok(base.join(format!("claude-priming-{id}.json"))),
         _ => Err("Unknown Claude account".into()),
     }
 }
@@ -41,15 +41,15 @@ fn read(path: &Path) -> Result<State, String> {
         Err(_) => Err("Cannot read Claude priming state; automatic requests are paused".into()),
     }
 }
-fn snapshot_for(id: &str, index: usize) -> State {
+fn snapshot_for(id: &str) -> State {
     let mut state = path(id).and_then(|p| read(&p)).unwrap_or_else(|error| State { status: "storage_error".into(), last_error: Some(error), ..Default::default() });
     state.profile_id = id.into();
-    state.label = format!("Claude Account {}", index + 1);
+    state.label = format!("Claude {}", crate::claude_accounts::label_for(id));
     state
 }
-pub fn snapshot() -> State { snapshot_for("default", 0) }
+pub fn snapshot() -> State { snapshot_for("default") }
 pub fn snapshots() -> Vec<State> {
-    crate::claude_accounts::IDS.into_iter().enumerate().map(|(index, id)| snapshot_for(id, index)).collect()
+    crate::claude_accounts::ids().iter().map(|id| snapshot_for(id)).collect()
 }
 fn save(path: &Path, state: &State) -> Result<(), String> {
     let parent = path.parent().ok_or("Priming state folder unavailable")?;
@@ -111,19 +111,19 @@ pub async fn check(enabled: bool, owner: bool) {
     let Ok(_guard) = LOCK.get_or_init(|| tokio::sync::Mutex::new(())).try_lock() else { return; };
     let mut identities = HashSet::new();
     let mut tokens = HashSet::new();
-    for (index, id) in crate::claude_accounts::IDS.into_iter().enumerate() {
-        if let Err(error) = check_profile(id, index, enabled, owner, &mut identities, &mut tokens).await {
-            crate::priming_monitor::event(&format!("Claude Account {}", index + 1), "storage_error", &error);
+    for id in crate::claude_accounts::ids() {
+        if let Err(error) = check_profile(&id, enabled, owner, &mut identities, &mut tokens).await {
+            crate::priming_monitor::event(&format!("Claude {}", crate::claude_accounts::label_for(&id)), "storage_error", &error);
         }
     }
 }
 
-async fn check_profile(id: &str, index: usize, enabled: bool, owner: bool, identities: &mut HashSet<String>, tokens: &mut HashSet<Vec<u8>>) -> Result<(), String> {
+async fn check_profile(id: &str, enabled: bool, owner: bool, identities: &mut HashSet<String>, tokens: &mut HashSet<Vec<u8>>) -> Result<(), String> {
     let path = path(id)?;
     let root = crate::claude_accounts::config_dir(id)?;
     let mut state = read(&path)?;
     state.profile_id = id.into();
-    state.label = format!("Claude Account {}", index + 1);
+    state.label = format!("Claude {}", crate::claude_accounts::label_for(id));
     let now = chrono::Utc::now();
     let was_enabled = state.enabled;
     state.enabled = enabled;
@@ -233,7 +233,7 @@ mod tests {
         let p3 = state_path(&base, "tertiary").unwrap();
         assert_ne!(p1, p3); assert_ne!(p2, p3);
         let p4 = state_path(&base, "quaternary").unwrap();
-        assert_eq!(p4, base.join("claude-priming-quaternary.json")); assert_eq!(state_path(&base, "quinary").unwrap(), base.join("claude-priming-quinary.json")); assert_eq!(state_path(&base, "senary").unwrap(), base.join("claude-priming-senary.json")); assert!(state_path(&base, "septenary").is_err());
+        assert_eq!(p4, base.join("claude-priming-quaternary.json")); assert_eq!(state_path(&base, "quinary").unwrap(), base.join("claude-priming-quinary.json")); assert_eq!(state_path(&base, "senary").unwrap(), base.join("claude-priming-senary.json")); assert_eq!(state_path(&base, "account-7").unwrap(), base.join("claude-priming-account-7.json")); assert!(state_path(&base, "septenary").is_err()); assert!(state_path(&base, "../x").is_err());
         let mut third = State::default();
         assert!(prime_if_due(&p3, &mut third, &u, now, || async { Ok(()) }).await.unwrap());
         assert_ne!(p1, p2);

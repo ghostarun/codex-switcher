@@ -372,6 +372,7 @@ fn update_settings(
     if !matches!(settings.quota_widget_identity.as_str(), "number" | "emoji") {
         return Err("Quota widget identity must be number or emoji".to_string());
     }
+    settings.widget.forget_removed_claude_ids(&claude_accounts::ids());
     settings.widget.validate()?;
     two_pc::validate(&settings)?;
     if settings.two_pc_enabled {
@@ -6929,6 +6930,8 @@ pub fn run() {
             claude_usage::get_last_claude_usage,
             claude_auth::start_claude_login,
             claude_accounts::get_claude_accounts,
+            claude_accounts::add_claude_account,
+            claude_accounts::remove_claude_account,
             claude_accounts::get_claude_auth_overrides,
             claude_t3::get_claude_t3_status,
             t3_broker::get_t3_broker_status,

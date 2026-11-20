@@ -232,7 +232,19 @@ impl Default for WidgetSettings {
     }
 }
 impl WidgetSettings {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> { self.validate_with(&crate::claude_accounts::ids()) }
+
+    /// Drops Claude widget choices whose slot was removed, so an old selection never blocks a save.
+    pub fn forget_removed_claude_ids(&mut self, claude_ids: &[String]) {
+        self.claude_account_ids.retain(|id| claude_ids.contains(id));
+        self.claude_account_count = self.claude_account_count.clamp(1, claude_ids.len().max(1));
+        self.claude_account_ids.truncate(self.claude_account_count);
+        if self.claude_account_mode == "selected" && self.claude_account_ids.is_empty() {
+            self.claude_account_ids.push("default".into());
+        }
+    }
+
+    pub fn validate_with(&self, claude_ids: &[String]) -> Result<(), String> {
         if !matches!(self.visibility.as_str(), "t3" | "codex" | "either" | "always") {
             return Err("Choose a valid widget visibility mode".into());
         }
@@ -240,10 +252,10 @@ impl WidgetSettings {
             || !self.opacity.is_finite() || !(0.4..=1.0).contains(&self.opacity) {
             return Err("Widget size or opacity is outside the supported range".into());
         }
-        // Codex shows up to three accounts; Claude up to one per Switcher slot (six).
+        // Codex shows up to three accounts; Claude up to one per Switcher slot.
         for (mode, count, ids, enabled, max) in [
             (&self.codex_account_mode, self.codex_account_count, &self.codex_account_ids, self.show_codex, 3),
-            (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude, crate::claude_accounts::IDS.len()),
+            (&self.claude_account_mode, self.claude_account_count, &self.claude_account_ids, self.show_claude, claude_ids.len()),
         ] {
             if !matches!(mode.as_str(), "active" | "selected" | "smart") || !(1..=max).contains(&count) {
                 return Err(format!("Choose one to {max} accounts and a valid selection mode"));
@@ -254,7 +266,7 @@ impl WidgetSettings {
                 return Err("Choose distinct accounts for the widget slots".into());
             }
         }
-        if self.claude_account_ids.iter().any(|id| !crate::claude_accounts::IDS.contains(&id.as_str())) {
+        if self.claude_account_ids.iter().any(|id| !claude_ids.contains(id)) {
             return Err("Unknown Claude widget account".into());
         }
         if !self.show_codex && !self.show_claude {
@@ -2345,7 +2357,9 @@ mod tests {
     }
 
     #[test]
-    fn widget_accounts_save_six_slots_and_reject_invalid_choices() {
+    fn widget_accounts_save_any_number_of_slots_and_reject_invalid_choices() {
+        let six: Vec<String> = crate::claude_accounts::LEGACY_IDS.map(String::from).to_vec();
+        let mut eight = six.clone(); eight.extend(["account-7".to_string(), "account-8".to_string()]);
         let mut widget = super::WidgetSettings::default();
         widget.codex_account_mode = "selected".into();
         widget.claude_account_mode = "selected".into();
@@ -2353,33 +2367,41 @@ mod tests {
         widget.claude_account_count = 3;
         widget.codex_account_ids = vec!["one".into(), "two".into(), "three".into()];
         widget.claude_account_ids = vec!["tertiary".into(), "default".into(), "secondary".into()];
-        assert!(widget.validate().is_ok());
+        assert!(widget.validate_with(&six).is_ok());
         let saved = serde_json::to_string(&widget).unwrap();
         assert_eq!(widget, serde_json::from_str(&saved).unwrap());
         widget.codex_account_count = 4;
-        assert!(widget.validate().is_err(), "Codex stays at three");
+        assert!(widget.validate_with(&six).is_err(), "Codex stays at three");
         widget.codex_account_count = 3;
         widget.claude_account_count = 4;
         widget.claude_account_ids.push("quaternary".into());
-        assert!(widget.validate().is_ok(), "four Claude slots fit");
+        assert!(widget.validate_with(&six).is_ok(), "four Claude slots fit");
         widget.claude_account_count = 5;
         widget.claude_account_ids.push("quinary".into());
-        assert!(widget.validate().is_ok(), "five Claude slots fit");
+        assert!(widget.validate_with(&six).is_ok(), "five Claude slots fit");
         widget.claude_account_count = 6;
         widget.claude_account_ids.push("senary".into());
-        assert!(widget.validate().is_ok(), "all six Claude slots fit");
+        assert!(widget.validate_with(&six).is_ok(), "all six Claude slots fit");
         widget.claude_account_count = 7;
-        assert!(widget.validate().is_err());
+        assert!(widget.validate_with(&six).is_err());
+        widget.claude_account_ids.push("account-7".into());
+        assert!(widget.validate_with(&six).is_err(), "an unknown slot is refused");
+        assert!(widget.validate_with(&eight).is_ok(), "seven of eight added slots fit");
+        let mut removed = widget.clone();
+        removed.forget_removed_claude_ids(&six);
+        assert_eq!((removed.claude_account_count, removed.claude_account_ids.len()), (6, 6));
+        assert!(removed.validate_with(&six).is_ok(), "a removed slot no longer blocks saving");
+        widget.claude_account_ids.pop();
         widget.claude_account_ids.pop();
         widget.claude_account_ids.pop();
         widget.claude_account_count = 3;
         widget.claude_account_ids.pop();
         widget.claude_account_ids[1] = "tertiary".into();
-        assert!(widget.validate().is_err());
+        assert!(widget.validate_with(&six).is_err());
         widget.claude_account_ids = vec!["missing".into()];
-        assert!(widget.validate().is_err());
+        assert!(widget.validate_with(&six).is_err());
         widget.claude_account_ids.clear();
-        assert!(widget.validate().is_err());
+        assert!(widget.validate_with(&six).is_err());
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ import {
   ExpiryEditor, MimoCookieEditor, PrimingEditor, WidgetIdentityEditor,
   accountExpiryInfo, isMimoRelay, primingWindowKind, relayLink,
 } from '../AccountEditors';
-import { limitOut, usableLeft, claudeSlotUsage, istWhen, type SlotUsage } from '../widgetAccounts';
+import { limitOut, usableLeft, claudeSlotUsage, istWhen, claudeSlotNumber, type SlotUsage } from '../widgetAccounts';
 import './AccountsDashboard.css';
 
 type Props = {
@@ -66,6 +66,18 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
   const broker = useT3Broker();
   const claude = useClaudeSlots();
   const duplicates = useMemo(() => duplicateLogins(claude.slots), [claude.slots]);
+  const [claudeNotice, setClaudeNotice] = useState<ClaudeNotice | null>(null);
+  const [claudeBusy, setClaudeBusy] = useState(false);
+  const addClaude = async () => {
+    setClaudeBusy(true);
+    try { const a = await claude.addSlot(); setClaudeNotice({ kind: 'added', label: a.label, path: a.config_dir }); }
+    catch (e) { setClaudeNotice({ kind: 'error', label: 'Add Claude account', path: String(e) }); }
+    finally { setClaudeBusy(false); }
+  };
+  const removeClaude = async (id: string, label: string) => {
+    try { const parked = await claude.removeSlot(id); setClaudeNotice({ kind: 'removed', label, path: parked }); }
+    catch (e) { setClaudeNotice({ kind: 'error', label: `Remove ${label}`, path: String(e) }); }
+  };
   const [handoff, setHandoff] = useState<boolean | null>(null);
   const [handoffError, setHandoffError] = useState<string | null>(null);
   useEffect(() => {
@@ -117,10 +129,13 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
     {claude.slots.length > 0 && <>
       <div className="dash-prov claude">
         <h2>Claude</h2><span className="dash-rule" />
+        <button className="dash-tool" onClick={() => void addClaude()} disabled={claudeBusy} title="Make a private folder for one more Claude subscription">+ Add Claude account</button>
         <button className="dash-tool" onClick={claude.refreshAll}><RefreshCw size={12} /> Refresh all</button>
       </div>
+      {claudeNotice && <ClaudeSetupNotice notice={claudeNotice} onClose={() => setClaudeNotice(null)} />}
       <section className="dash-grid">{claude.slots.map((slot, index) => <ClaudeCard key={slot.account.id} slot={slot} index={index} now={now}
-        t3={t3.data} priming={priming.data} duplicateOf={duplicates[slot.account.id]} onRefresh={() => void claude.refreshOne(slot.account.id, true)} onSignIn={() => void claude.signIn(slot.account.id)} />)}</section>
+        t3={t3.data} priming={priming.data} duplicateOf={duplicates[slot.account.id]} onRefresh={() => void claude.refreshOne(slot.account.id, true)} onSignIn={() => void claude.signIn(slot.account.id)}
+        onRemove={claudeSlotNumber(slot.account.id) != null && claudeSlotNumber(slot.account.id)! > 6 ? () => void removeClaude(slot.account.id, slot.account.label) : undefined} />)}</section>
     </>}
     {claude.listError && <p className="dash-alert" role="alert">Claude accounts: {claude.listError}</p>}
 
@@ -491,10 +506,37 @@ function codexPrimingStatus(account: Account, priming: PrimingData | null, now: 
 
 // ---------------- Claude card ----------------
 
-function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onSignIn }: {
-  slot: ClaudeSlot; index: number; duplicateOf?: string; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void;
+type ClaudeNotice = { kind: 'added' | 'removed' | 'error'; label: string; path: string };
+
+/** After Add: the folder to put into T3 before anyone signs in, so no login lands in another slot. */
+function ClaudeSetupNotice({ notice, onClose }: { notice: ClaudeNotice; onClose: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => { try { await navigator.clipboard.writeText(notice.path); setCopied(true); } catch { setCopied(false); } };
+  return <div className={`dash-notice ${notice.kind === 'error' ? 'bad' : ''}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
+    {notice.kind === 'added' && <>
+      <strong>{notice.label} is ready.</strong> Before signing in, add a Claude provider in T3 with this home path:
+      <code className="dash-path">{notice.path}</code>
+      <span className="dash-notice-acts"><button className="dash-act" onClick={() => void copy()}>{copied ? 'Copied' : 'Copy path'}</button>
+        <span>Then press <b>Sign in</b> on the {notice.label} card.</span></span>
+    </>}
+    {notice.kind === 'removed' && <><strong>{notice.label} removed.</strong> Its login was kept in <code className="dash-path">{notice.path}</code>
+      <span className="dash-notice-acts"><span>Remove or repoint its T3 provider too.</span></span></>}
+    {notice.kind === 'error' && <><strong>{notice.label} failed.</strong> {notice.path}</>}
+    <button className="dash-notice-x" onClick={onClose} aria-label="Dismiss">×</button>
+  </div>;
+}
+
+function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onSignIn, onRemove }: {
+  slot: ClaudeSlot; index: number; duplicateOf?: string; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void; onRemove?: () => void;
 }) {
   const { account, usage, error, loading, signingIn, loginError, overrides } = slot;
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const menu: MenuItem[] = [
+    { label: copied ? 'Folder path copied' : 'Copy folder path (T3 home path)', title: account.config_dir,
+      onSelect: () => void navigator.clipboard.writeText(account.config_dir).then(() => setCopied(true), () => setCopied(false)) },
+    ...(onRemove ? [{ label: 'Remove account…', danger: true, title: 'Hide this slot; its folder and login are kept', onSelect: () => setConfirmRemove(true) }] : []),
+  ];
   const profile = t3?.connected ? t3.profiles.find(p => p.id === account.id) : undefined;
   const t3Badge = profile?.selected_threads ? (profile.active_threads > 0 ? 'Active in T3' : 'Current in T3') : null;
   const session = claudeSession(usage);
@@ -504,7 +546,7 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
 
   return <article className={`dash-card claude ${t3Badge ? 'current' : ''} ${sessionLeft != null && sessionLeft <= 10 ? 'low' : ''} ${out ? `out-${out.kind}` : ''}`}>
     <div className="dash-top">
-      <span className="dash-av">{index + 1}</span>
+      <span className="dash-av">{claudeSlotNumber(account.id) ?? index + 1}</span>
       <span className="dash-name" title={usage?.account ?? account.label}>{account.label}{usage?.account ? ` · ${usage.account}` : ''}</span>
       {t3Badge && <span className="dash-b t3" title={`${profile!.selected_threads} unsettled T3 thread(s); ${profile!.active_threads} active turn(s)`}>{t3Badge}</span>}
       {usage ? <span className="dash-b" title={usage.rate_limit_tier ?? undefined}>{claudePlan(usage)}</span> : !loading && <span className="dash-b warn">Sign in</span>}
@@ -532,7 +574,13 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
       {usage && <span title={usage.updated_at}>{ago(usage.updated_at, now)}</span>}
       <button className={`dash-act ${usage ? '' : 'primary'}`} disabled={signingIn || loading} onClick={onSignIn}>{signingIn ? 'Signing in…' : usage ? 'Re-login' : 'Sign in'}</button>
       <button className="dash-act" disabled={loading || signingIn} onClick={onRefresh} title="Refresh usage" aria-label="Refresh usage"><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button>
+      <CardMenu items={menu} />
     </div>
+    {onRemove && <ConfirmModal isOpen={confirmRemove} title={`Remove ${account.label}?`}
+      message={<p>{account.label}{usage?.account ? ` (${usage.account})` : ''} disappears from the cards, widget and priming.<br /><br />
+        Its folder is renamed, not deleted, so the login can be restored. Remove or repoint its T3 provider too, or T3 keeps using that login.</p>}
+      confirmText="Remove account" onCancel={() => setConfirmRemove(false)}
+      onConfirm={() => { setConfirmRemove(false); onRemove(); }} />}
   </article>;
 }
 

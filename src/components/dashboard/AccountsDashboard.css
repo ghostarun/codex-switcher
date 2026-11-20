@@ -213,3 +213,12 @@
 .dash-th .ti { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dash-th .meta { color: var(--d-mu); font-size: 11px; white-space: nowrap; }
 @media (max-width: 520px) { .dash-th { grid-template-columns: 8px minmax(0, 1fr); } .dash-th .meta { grid-column: 2; } }
+
+/* Claude add/remove notice */
+.dash-notice { position: relative; background: var(--d-panel); border: 1px solid var(--d-line); border-left: 3px solid var(--d-claude); border-radius: 8px; padding: 9px 30px 9px 12px; font-size: 12px; color: var(--d-text); line-height: 1.5; overflow-wrap: anywhere; }
+.dash-notice.bad { border-left-color: var(--d-bad); }
+.dash-path { display: block; margin: 5px 0; padding: 4px 7px; background: rgba(127,127,127,.08); border: 1px solid var(--d-line); border-radius: 5px; font-size: 11.5px; user-select: all; overflow-wrap: anywhere; }
+.dash-notice-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--d-mu); }
+.dash-notice-x { position: absolute; top: 4px; right: 6px; background: none; border: 0; color: var(--d-mu); font-size: 16px; cursor: pointer; line-height: 1; padding: 2px 4px; }
+.dash-notice-x:hover { color: var(--d-text); }
+@media (max-width: 520px) { .dash-prov { flex-wrap: wrap; } .dash-prov .dash-rule { flex-basis: 100%; order: 3; } }

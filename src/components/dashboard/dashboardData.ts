@@ -106,6 +106,16 @@ export function useClaudeSlots() {
     finally { patch(id, { signingIn: false }); }
   }, [refreshOne]);
 
+  /** Re-reads the slot list, keeping what each existing card already shows. */
+  const reload = useCallback(async () => {
+    const accounts = await invoke<ClaudeAccount[]>('get_claude_accounts');
+    const known = new Map(slotsRef.current.map(s => [s.account.id, s]));
+    setSlots(accounts.map(account => known.get(account.id) ?? { account, usage: null, error: null, loading: false, signingIn: false, loginError: null, overrides: [] }));
+    setListError(null);
+    accounts.filter(a => !known.has(a.id)).forEach(a => void refreshOne(a.id));
+    return accounts;
+  }, [refreshOne]);
+
   useEffect(() => {
     let active = true;
     invoke<ClaudeAccount[]>('get_claude_accounts').then(accounts => {
@@ -118,7 +128,11 @@ export function useClaudeSlots() {
   }, [refreshOne]);
 
   const refreshAll = () => slotsRef.current.forEach(s => void refreshOne(s.account.id, true));
-  return { slots, listError, refreshOne, refreshAll, signIn };
+  /** Creates the next `account-N` folder. Returns the new account so its folder can be put into T3. */
+  const addSlot = useCallback(async () => { const added = await invoke<ClaudeAccount>('add_claude_account'); await reload(); return added; }, [reload]);
+  /** Parks an added slot's folder (renamed, never deleted). */
+  const removeSlot = useCallback(async (id: string) => { const parked = await invoke<string>('remove_claude_account', { accountId: id }); await reload(); return parked; }, [reload]);
+  return { slots, listError, refreshOne, refreshAll, signIn, addSlot, removeSlot };
 }
 
 // ---- Pure helpers ----

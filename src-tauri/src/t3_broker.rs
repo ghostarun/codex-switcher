@@ -56,7 +56,7 @@ pub enum Status {
     Unavailable { available: bool, reason: String },
 }
 fn unavailable(reason: &str) -> Status { Status::Unavailable { available: false, reason: reason.into() } }
-fn known(id: &str) -> bool { crate::claude_accounts::IDS.contains(&id) }
+fn known(id: &str) -> bool { crate::claude_accounts::ids().iter().any(|i| i == id) }
 fn known_id(id: Option<String>) -> Option<String> { id.filter(|id| known(id)) }
 fn validate(mut report: Report, now: chrono::DateTime<chrono::Utc>, alive: impl Fn(u32) -> bool) -> Status {
     if report.version != 1 { return unavailable("Unsupported status version"); }

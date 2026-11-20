@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { CLAUDE_SLOT_IDS } from './widgetAccounts';
+import { useEffect, useState, type ReactNode } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 export type WidgetOptions = {
   enabled: boolean;
   t3_broker_integration: boolean;
@@ -26,6 +26,14 @@ export const DEFAULT_WIDGET: WidgetOptions = {
   codex_account_ids: [], claude_account_ids: ['default'],
 };
 export function WidgetSettings({ value, onChange, children, accounts = [] }: { accounts?: { id: string; name: string }[]; value: WidgetOptions; onChange: (value: WidgetOptions) => void; children?: ReactNode }) {
+  const [claudeSlots, setClaudeSlots] = useState<{ id: string; name: string }[]>([{ id: 'default', name: 'Claude Account 1' }]);
+  useEffect(() => {
+    let active = true;
+    invoke<{ id: string; label: string }[]>('get_claude_accounts')
+      .then(list => { if (active && list.length) setClaudeSlots(list.map(a => ({ id: a.id, name: `Claude ${a.label}` }))); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
   const update = <K extends keyof WidgetOptions>(key: K, next: WidgetOptions[K]) => onChange({ ...value, [key]: next });
   const toggle = (key: 't3_broker_integration' | 'enabled' | 'always_on_top' | 'show_codex' | 'show_claude' | 'show_fable' | 'show_resets', label: string, description: string) =>
     <div className="setting-item" key={key}><div className="setting-info"><span className="setting-label">{label}</span><span className="setting-desc">{description}</span></div><label className="toggle"><input type="checkbox" aria-label={label} checked={value[key]} onChange={e => update(key, e.target.checked)} /><span className="toggle-slider" /><span className={`toggle-text ${value[key] ? 'on' : ''}`}>{value[key] ? 'On' : 'Off'}</span></label></div>;
@@ -38,9 +46,9 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
     const ids = value[idsKey];
     const fill = (nextCount: number) => [...new Set([...ids.filter(id => candidates.some(a => a.id === id)), ...candidates.map(a => a.id)])].slice(0, nextCount);
     return <div className="widget-account-controls">
-      <div className="setting-item"><div className="setting-info"><span className="setting-label">{label} accounts to show</span><span className="setting-desc">{provider === 'codex' ? 'Up to three Codex accounts.' : `Up to ${CLAUDE_SLOT_IDS.length} Claude accounts.`}</span></div>
+      <div className="setting-item"><div className="setting-info"><span className="setting-label">{label} accounts to show</span><span className="setting-desc">{provider === 'codex' ? 'Up to three Codex accounts.' : `Up to ${claudeSlots.length} Claude accounts, one per Switcher slot.`}</span></div>
         <select className="select-input" aria-label={`${label} account count`} value={count} onChange={e => { const n = Number(e.target.value); onChange({ ...value, [countKey]: n, [idsKey]: fill(n) }); }}>
-          {Array.from({ length: provider === 'codex' ? 3 : CLAUDE_SLOT_IDS.length }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? 'account' : 'accounts'}</option>)}
+          {Array.from({ length: provider === 'codex' ? 3 : Math.max(claudeSlots.length, count) }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? 'account' : 'accounts'}</option>)}
         </select></div>
       <div className="setting-item"><div className="setting-info"><span className="setting-label">{label} account selection</span><span className="setting-desc">Active first follows automatic switches. Extra slots show other accounts.</span></div>
         <select className="select-input" aria-label={`${label} account selection`} value={value[modeKey]} onChange={e => onChange({ ...value, [modeKey]: e.target.value, [idsKey]: fill(count) })}>
@@ -66,7 +74,7 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
     {toggle('show_codex', 'Codex limits', 'Show Codex accounts and their remaining quota.')}
     {value.show_codex && accountControls('codex', accounts)}
     {toggle('show_claude', 'Claude limits', 'Show Claude subscription session and weekly quota remaining.')}
-    {value.show_claude && accountControls('claude', CLAUDE_SLOT_IDS.map((id, index) => ({ id, name: `Claude Account ${index + 1}` })))}
+    {value.show_claude && accountControls('claude', claudeSlots)}
     {value.show_claude && toggle('show_fable', 'Fable limit', 'Also show the weekly Fable allowance when your Claude plan reports one.')}
     {toggle('t3_broker_integration', 'T3 broker integration', 'Live Claude status from the account broker.')}
     {toggle('show_resets', 'Reset countdowns', 'Display time remaining until each quota resets.')}

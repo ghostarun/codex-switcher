@@ -1,9 +1,17 @@
 export type WidgetAccount = { id: string };
 export type ClaudeActivity = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
 
-/** Most widget slots per provider: Claude has five Switcher slots, Codex shows three. */
-export const MAX_WIDGET_SLOTS = 6;
+/** Safety cap on widget rows per provider. The real limit is the saved count: Codex up to three, Claude one per Switcher slot. */
+export const MAX_WIDGET_SLOTS = 32;
+/** The six fixed Claude slots, in order. Slots added later are `account-N` (N >= 7). */
 export const CLAUDE_SLOT_IDS = ['default', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary'] as const;
+/** The card number of a Claude slot: 1-6 for the fixed slots, N for `account-N`; null if unknown. */
+export function claudeSlotNumber(id: string | null | undefined): number | null {
+  const fixed = CLAUDE_SLOT_IDS.indexOf(id as typeof CLAUDE_SLOT_IDS[number]);
+  if (fixed >= 0) return fixed + 1;
+  const m = /^account-([1-9]\d?)$/.exec(id ?? '');
+  return m && Number(m[1]) >= 7 ? Number(m[1]) : null;
+}
 export function selectWidgetAccounts<T extends WidgetAccount>(accounts: T[], mode: 'active' | 'selected' | 'smart', count: number, selectedIds: string[], activeIds: string[]): T[] {
   const ids = mode === 'selected' ? selectedIds : [...activeIds, ...accounts.map(a => a.id)];
   return [...new Set(ids)].map(id => accounts.find(a => a.id === id)).filter((a): a is T => a != null).slice(0, Math.max(1, Math.min(MAX_WIDGET_SLOTS, count)));
@@ -118,7 +126,7 @@ export const istWhen = (at?: string | number | null, now = Date.now()): string =
 };
 /** The part of an email before the @, used as the account's display name. */
 export const emailName = (email?: string | null): string | null => email?.split('@')[0]?.trim() || null;
-const accountLabel = (id: string | null, names: Record<string, string> = {}) => (id && names[id]) || (CLAUDE_SLOT_IDS.includes(id as typeof CLAUDE_SLOT_IDS[number]) ? `Acct ${CLAUDE_SLOT_IDS.indexOf(id as typeof CLAUDE_SLOT_IDS[number]) + 1}` : 'account');
+const accountLabel = (id: string | null, names: Record<string, string> = {}) => (id && names[id]) || (claudeSlotNumber(id) ? `Acct ${claudeSlotNumber(id)}` : 'account');
 /** One footer line: the latest broker move, else the next scheduled resume. Needs-click items are
  *  deliberately not shown: they are mostly idle subagents on a stopped account that need no action. */
 export function brokerSwapLine(status: BrokerStatus, now = Date.now(), names: Record<string, string> = {}): string | null {

@@ -2,7 +2,13 @@
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub const IDS: [&str; 6] = ["default", "secondary", "tertiary", "quaternary", "quinary", "senary"];
+/// The first six slots keep their historical ids and numbers. Slots added later are folders named
+/// `account-N` (N >= 7) under `~/.codex-switcher/claude-accounts/`; their number is part of the id,
+/// so removing one never renumbers another.
+pub const LEGACY_IDS: [&str; 6] = ["default", "secondary", "tertiary", "quaternary", "quinary", "senary"];
+const EXTRA_PREFIX: &str = "account-";
+const FIRST_EXTRA: u32 = 7;
+const LAST_EXTRA: u32 = 99;
 
 #[derive(Serialize, serde::Deserialize)]
 pub struct ClaudeAccount {
@@ -11,24 +17,61 @@ pub struct ClaudeAccount {
     pub config_dir: String,
 }
 
+/// N for an added slot id `account-N`; strict, so an id can never become an unexpected path.
+fn extra_number(id: &str) -> Option<u32> {
+    let digits = id.strip_prefix(EXTRA_PREFIX)?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    digits.parse().ok().filter(|n| (FIRST_EXTRA..=LAST_EXTRA).contains(n))
+}
+
+fn slots_root(home: &Path) -> PathBuf { home.join(".codex-switcher/claude-accounts") }
+
+/// A syntactically valid slot id (fixed or added). Use `ids()` to know whether it exists.
+pub fn is_slot_id(id: &str) -> bool { LEGACY_IDS.contains(&id) || extra_number(id).is_some() }
+
+/// The six fixed slots in their order, then each added `account-N` folder by N.
+/// Symlinks and hidden (removed) folders are ignored.
+pub fn ids_in(home: &Path) -> Vec<String> {
+    let mut extra: Vec<u32> = std::fs::read_dir(slots_root(home)).into_iter().flatten().flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().and_then(extra_number))
+        .collect();
+    extra.sort_unstable();
+    extra.dedup();
+    LEGACY_IDS.iter().map(|id| id.to_string()).chain(extra.into_iter().map(|n| format!("{EXTRA_PREFIX}{n}"))).collect()
+}
+
+pub fn ids() -> Vec<String> {
+    dirs::home_dir().map(|home| ids_in(&home)).unwrap_or_else(|| LEGACY_IDS.iter().map(|id| id.to_string()).collect())
+}
+
 /// Slot identity never follows an inherited CLAUDE_CONFIG_DIR: a Switcher started from a shell
 /// that points it at Account 2 or 3 would otherwise give two slots the same login.
 fn resolve_root(home: &Path, id: &str) -> Result<PathBuf, String> {
     match id {
         "default" => Ok(home.join(".claude")),
-        "secondary" | "tertiary" | "quaternary" | "quinary" | "senary" => Ok(home.join(".codex-switcher/claude-accounts").join(id)),
+        _ if is_slot_id(id) => Ok(slots_root(home).join(id)),
         _ => Err("Unknown Claude account".into()),
     }
 }
 
 /// "Account N" for a slot id, as shown on the cards.
 pub fn label_for(id: &str) -> String {
-    format!("Account {}", IDS.iter().position(|i| *i == id).map_or(0, |p| p + 1))
+    match LEGACY_IDS.iter().position(|i| *i == id) {
+        Some(p) => format!("Account {}", p + 1),
+        None => extra_number(id).map_or_else(|| "Claude account".into(), |n| format!("Account {n}")),
+    }
 }
 
+/// Folder of an existing slot. An added slot must still have its folder, so a stale or
+/// made-up id is refused rather than creating a new folder at sign-in.
 pub fn config_dir(id: &str) -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
-    resolve_root(&home, id)
+    let root = resolve_root(&home, id)?;
+    if extra_number(id).is_some() && !ids_in(&home).iter().any(|i| i == id) {
+        return Err("This Claude account was removed".into());
+    }
+    Ok(root)
 }
 
 pub fn prepare_login_dir(root: &Path) -> Result<(), String> {
@@ -41,12 +84,53 @@ pub fn prepare_login_dir(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn account_for(home: &Path, id: &str) -> Result<ClaudeAccount, String> {
+    Ok(ClaudeAccount { id: id.into(), label: label_for(id), config_dir: resolve_root(home, id)?.to_string_lossy().into_owned() })
+}
+
 #[tauri::command]
 pub fn get_claude_accounts() -> Result<Vec<ClaudeAccount>, String> {
-    IDS.into_iter().enumerate().map(|(index, id)| Ok(ClaudeAccount {
-        id: id.into(), label: format!("Account {}", index + 1),
-        config_dir: config_dir(id)?.to_string_lossy().into_owned(),
-    })).collect()
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    ids_in(&home).iter().map(|id| account_for(&home, id)).collect()
+}
+
+/// Creates the next `account-N` folder (private, empty). Its path goes into T3 as the
+/// provider's home path before anyone signs in, so no login lands in another slot's folder.
+fn add_in(home: &Path) -> Result<ClaudeAccount, String> {
+    let root = slots_root(home);
+    std::fs::create_dir_all(&root).map_err(|_| "Cannot create Claude accounts folder")?;
+    let taken = ids_in(home);
+    let n = (FIRST_EXTRA..=LAST_EXTRA).find(|n| {
+        let id = format!("{EXTRA_PREFIX}{n}");
+        !taken.contains(&id) && std::fs::symlink_metadata(root.join(&id)).is_err()
+    }).ok_or("No free Claude account number")?;
+    let id = format!("{EXTRA_PREFIX}{n}");
+    std::fs::create_dir(root.join(&id)).map_err(|_| "Cannot create Claude account folder")?;
+    prepare_login_dir(&root.join(&id))?;
+    account_for(home, &id)
+}
+
+/// Parks an added slot: its folder (login included) is renamed to a hidden
+/// `.removed-account-N-<time>` folder, never deleted. The six fixed slots cannot be removed.
+fn remove_in(home: &Path, id: &str, stamp: &str) -> Result<PathBuf, String> {
+    if extra_number(id).is_none() { return Err("Only added Claude accounts (7 and up) can be removed".into()); }
+    if !ids_in(home).iter().any(|i| i == id) { return Err("This Claude account was already removed".into()); }
+    let root = slots_root(home);
+    let parked = root.join(format!(".removed-{id}-{stamp}"));
+    std::fs::rename(root.join(id), &parked).map_err(|_| "Cannot remove Claude account folder")?;
+    Ok(parked)
+}
+
+#[tauri::command]
+pub fn add_claude_account() -> Result<ClaudeAccount, String> {
+    add_in(&dirs::home_dir().ok_or("Home directory unavailable")?)
+}
+
+#[tauri::command]
+pub fn remove_claude_account(account_id: String) -> Result<String, String> {
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    remove_in(&home, &account_id, &stamp).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Settings that silently replace the subscription login with an API key or another endpoint.
@@ -91,17 +175,49 @@ mod tests {
         let home = Path::new("/example");
         assert_eq!(resolve_root(home, "default").unwrap(), home.join(".claude"));
         assert_eq!(resolve_root(home, "secondary").unwrap(), home.join(".codex-switcher/claude-accounts/secondary"));
-        assert_eq!(resolve_root(home, "tertiary").unwrap(), home.join(".codex-switcher/claude-accounts/tertiary"));
-        assert_eq!(resolve_root(home, "quaternary").unwrap(), home.join(".codex-switcher/claude-accounts/quaternary"));
-        assert_eq!(resolve_root(home, "quinary").unwrap(), home.join(".codex-switcher/claude-accounts/quinary"));
-        assert_eq!(IDS, ["default", "secondary", "tertiary", "quaternary", "quinary", "senary"]);
-        assert!(resolve_root(home, "../default").is_err());
+        assert_eq!(resolve_root(home, "senary").unwrap(), home.join(".codex-switcher/claude-accounts/senary"));
+        assert_eq!(resolve_root(home, "account-7").unwrap(), home.join(".codex-switcher/claude-accounts/account-7"));
+        for bad in ["../default", "account-07", "account-6", "account-100", "account-", "account-7/..", ".removed-account-7", "Account-7", ""] {
+            assert!(resolve_root(home, bad).is_err(), "{bad}");
+        }
         // The process environment is not consulted, even when it names another slot.
         std::env::set_var("CLAUDE_CONFIG_DIR", home.join(".codex-switcher/claude-accounts/secondary"));
-        let roots: Vec<_> = IDS.iter().map(|id| config_dir(id).unwrap()).collect();
+        let roots: Vec<_> = LEGACY_IDS.iter().map(|id| config_dir(id).unwrap()).collect();
         std::env::remove_var("CLAUDE_CONFIG_DIR");
         assert_eq!(roots[0], dirs::home_dir().unwrap().join(".claude"));
-        assert_eq!(roots.iter().collect::<std::collections::HashSet<_>>().len(), IDS.len());
+        assert_eq!(roots.iter().collect::<std::collections::HashSet<_>>().len(), LEGACY_IDS.len());
+        assert_eq!(label_for("default"), "Account 1");
+        assert_eq!(label_for("senary"), "Account 6");
+        assert_eq!(label_for("account-12"), "Account 12");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn added_slots_keep_their_numbers_and_removal_parks_the_login() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("switcher-home-{}", uuid::Uuid::new_v4()));
+        assert_eq!(ids_in(&home), LEGACY_IDS.map(String::from).to_vec(), "six fixed slots even with no folders");
+        let seven = add_in(&home).unwrap();
+        assert_eq!((seven.id.as_str(), seven.label.as_str()), ("account-7", "Account 7"));
+        let eight = add_in(&home).unwrap();
+        assert_eq!(eight.id, "account-8");
+        // Stray folders, symlinks and parked slots are not accounts.
+        let root = slots_root(&home);
+        std::fs::create_dir(root.join("backup")).unwrap();
+        std::fs::create_dir(root.join("account-07")).unwrap();
+        std::os::unix::fs::symlink(root.join("account-8"), root.join("account-9")).unwrap();
+        std::fs::write(root.join("account-8/.credentials.json"), "login").unwrap();
+        assert_eq!(ids_in(&home)[6..], ["account-7", "account-8"]);
+        assert!(remove_in(&home, "senary", "t").is_err(), "fixed slots stay");
+        let parked = remove_in(&home, "account-7", "t").unwrap();
+        assert!(parked.ends_with(".removed-account-7-t"));
+        assert_eq!(ids_in(&home)[6..], ["account-8"], "8 keeps its number");
+        assert!(remove_in(&home, "account-7", "t2").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("account-8/.credentials.json")).unwrap(), "login");
+        // The freed number is reused; 9 is taken by the symlink, so the next after 7 is 10.
+        assert_eq!(add_in(&home).unwrap().id, "account-7");
+        assert_eq!(add_in(&home).unwrap().id, "account-10");
+        assert_eq!(std::fs::metadata(root.join("account-10")).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(home).unwrap();
     }
     #[cfg(unix)]
     #[test]

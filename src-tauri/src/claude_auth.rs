@@ -88,9 +88,9 @@ pub async fn start_claude_login(app: tauri::AppHandle, account_id: Option<String
     let before = crate::claude_usage::email_for_root(&root).await;
     run_login(login_command(&root)?, Duration::from_secs(600)).await?;
     let mut others = Vec::new();
-    for other in crate::claude_accounts::IDS.into_iter().filter(|o| *o != id) {
-        if let Some(email) = crate::claude_usage::email_for_root(&crate::claude_accounts::config_dir(other)?).await {
-            others.push((crate::claude_accounts::label_for(other), email));
+    for other in crate::claude_accounts::ids().into_iter().filter(|o| o != id) {
+        if let Some(email) = crate::claude_usage::email_for_root(&crate::claude_accounts::config_dir(&other)?).await {
+            others.push((crate::claude_accounts::label_for(&other), email));
         }
     }
     let now = crate::claude_usage::email_for_root(&root).await;
