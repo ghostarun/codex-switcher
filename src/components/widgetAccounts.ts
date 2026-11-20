@@ -69,6 +69,22 @@ export function claudeSlotUsage(id: string, usage: { windows: ClaudeWindowLike[]
 /** Soonest return first; unknown return times last. */
 export const byReturn = <L extends { until: number | null }>(a: L, b: L) => (a.until ?? Infinity) - (b.until ?? Infinity);
 
+/** Short widget label for why broker data is not shown. The backend reason strings come from
+ *  src-tauri/src/t3_broker.rs; "Broker off" alone hid whether the broker was stopped or only
+ *  waiting for T3 to reconnect (20 Nov 2026). */
+export function brokerOffLabel(status: BrokerStatus | null, now = Date.now()): string {
+  if (!status) return 'Broker status unreadable';
+  const r = status.reason ?? '';
+  if (/absent|not running/i.test(r)) return 'Broker not running';
+  if (/disconnected|awaiting shell snapshot/i.test(r)) return 'Broker waiting for T3';
+  if (/expired|future/i.test(r)) return 'Broker stalled (no update for 2.5 min)';
+  if (status.available && !status.connected) return 'Broker waiting for T3';
+  if (status.available) {
+    const age = now - Date.parse(status.generatedAt ?? '');
+    if (!(age >= 0 && age <= 150_000)) return 'Broker stalled (no update for 2.5 min)';
+  }
+  return 'Broker status unreadable';
+}
 export function freshBroker(status: BrokerStatus | null, now = Date.now()): BrokerStatus | null {
   const age = now - Date.parse(status?.generatedAt ?? '');
   return status?.available && status.connected && age >= 0 && age <= 150_000 ? status : null;

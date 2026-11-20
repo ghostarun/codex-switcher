@@ -7,10 +7,19 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, claudeSlotNumber, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { brokerOffLabel, selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, claudeSlotNumber, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
+  test('broker-off label says why broker data is hidden',()=>{
+  assert.equal(brokerOffLabel(null, now), 'Broker status unreadable');
+  assert.equal(brokerOffLabel({ available:false, reason:'Broker status absent' }, now), 'Broker not running');
+  assert.equal(brokerOffLabel({ available:false, reason:'Broker process is not running' }, now), 'Broker not running');
+  assert.equal(brokerOffLabel({ available:false, reason:'Broker disconnected or awaiting shell snapshot' }, now), 'Broker waiting for T3');
+  assert.equal(brokerOffLabel({ available:false, reason:'Broker status expired or in the future' }, now), 'Broker stalled (no update for 2.5 min)');
+  assert.equal(brokerOffLabel({ available:true, connected:true, generatedAt:new Date(now-200_000).toISOString() }, now), 'Broker stalled (no update for 2.5 min)');
+  assert.equal(brokerOffLabel({ available:false, reason:'Malformed broker status' }, now), 'Broker status unreadable');
+  });
   test('existing widget selection and smart refresh scenarios',()=>{
   assert.deepEqual(ids(selectWidgetAccounts(accounts, 'active', 1, [], ['tertiary'])), ['tertiary']);
   assert.deepEqual(ids(selectWidgetAccounts(accounts, 'active', 1, [], ['secondary'])), ['secondary']);

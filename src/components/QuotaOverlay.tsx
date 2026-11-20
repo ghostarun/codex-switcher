@@ -1,4 +1,4 @@
-import { activeClaudeIds, selectWidgetAccounts, claudeSlotUsage, byReturn, type LimitKind, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istWhen, emailName, type BrokerStatus, type BrokerAccount, type SmartState, type SlotUsage, type ClaudeActivity } from './widgetAccounts';
+import { activeClaudeIds, brokerOffLabel, selectWidgetAccounts, claudeSlotUsage, byReturn, type LimitKind, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istWhen, emailName, type BrokerStatus, type BrokerAccount, type SmartState, type SlotUsage, type ClaudeActivity } from './widgetAccounts';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -314,7 +314,7 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                 </div>)}
             </div>}
             {swapLine && <div className="qo-swap-line" title={`${swapLine} (IST)`}>{swapLine}</div>}
-            {widget.show_claude && widget.t3_broker_integration && !broker && <div className="qo-broker-off" title={brokerStatus?.reason}>Broker off</div>}
+            {widget.show_claude && widget.t3_broker_integration && !broker && <div className="qo-broker-off" title={brokerStatus?.reason}>{brokerOffLabel(brokerStatus)}</div>}
             {widget.show_claude && !visibleClaudeAccounts.length && <div className="qo-empty">No Claude account available</div>}
         </div>
     );
