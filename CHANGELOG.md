@@ -21,6 +21,9 @@ covers our changes only. Dates are IST.
 - **T3 broker tab** on the Accounts page: broker state, the account rotation in the order the broker
   will use it (rank, tier, next, running threads, accounts out and when they're back), upcoming
   scheduled resumes, and recent moves. Threads that need a click in T3 are folded into one line.
+- **Broker controls** in that tab: start, stop and restart the broker; pause or resume automatic
+  moves; per account "Normal", "Use last" or "Skip" (never move a thread there); and a button for the
+  broker's own recovery page for threads that need a click. Stop, pause and restart ask first.
 - Changelog shown in Settings → About.
 
 ## 0.7.17 local (Oct–Nov 2026)

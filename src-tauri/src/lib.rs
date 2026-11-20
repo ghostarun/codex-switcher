@@ -31,6 +31,7 @@ mod claude_auth;
 mod claude_accounts;
 mod claude_t3;
 mod t3_broker;
+mod broker_control;
 mod claude_priming;
 mod scheduler;
 pub mod sentinel;
@@ -6974,6 +6975,10 @@ pub fn run() {
             claude_accounts::get_claude_auth_overrides,
             claude_t3::get_claude_t3_status,
             t3_broker::get_t3_broker_status,
+            broker_control::get_t3_broker_controls,
+            broker_control::t3_broker_action,
+            broker_control::set_t3_broker_account_pref,
+            broker_control::open_t3_broker_action_page,
             claude_accounts::get_claude_handoff_settings,
             claude_accounts::set_claude_handoff_enabled,
             update_settings,
