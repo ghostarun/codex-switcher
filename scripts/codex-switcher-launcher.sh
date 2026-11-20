@@ -26,11 +26,13 @@ if [[ -n "${existing}" ]]; then
   cmd="$(ps -o args= -p "$existing" 2>/dev/null || true)"
   if [[ "$cmd" == *"/usr/bin/codex-switcher"* && "$cmd" != *bash* ]]; then
     echo "already running pid=$existing — raising window" >>"$LOG"
-    # A closed window is only hidden (unmapped), which xdotool cannot bring back. Builds that
-    # carry the marker below show their main window on SIGUSR1; older builds would be killed
-    # by it, so only signal a binary that has the marker.
-    if grep -qaF 'codex-switcher:show-on-usr1' "$(readlink -f "/proc/$existing/exe" 2>/dev/null || echo "$BIN")" 2>/dev/null; then
-      kill -USR1 "$existing" 2>/dev/null && echo "sent SIGUSR1 to show the window" >>"$LOG"
+    # A closed window is only hidden (unmapped), which xdotool cannot bring back. The app reads
+    # "show" from this pipe and shows its main window. Never send it SIGUSR1: WebKitGTK uses that
+    # signal internally and the app crashes (20 Nov 2026). With no reader (older build) the write
+    # would block, hence the timeout.
+    pipe="${XDG_RUNTIME_DIR:-/tmp}/codex-switcher-show.fifo"
+    if [[ -p "$pipe" ]]; then
+      timeout 2 bash -c 'printf "show\n" > "$1"' _ "$pipe" 2>/dev/null && echo "asked the app to show its window" >>"$LOG"
     fi
     if command -v xdotool >/dev/null 2>&1; then
       wid="$(xdotool search --name 'Codex Switcher' | head -1 || true)"

@@ -6607,21 +6607,40 @@ pub fn run() {
                 ))?)?;
             }
             // Closing the window only hides it, and GNOME shows no tray icon to bring it back.
-            // The launcher sends SIGUSR1 to a running copy when it is started again from the
-            // dock or app grid; that shows the main window.
+            // When the launcher is started again from the dock or app grid it writes to this
+            // named pipe, and the app shows its main window. Not a signal: WebKitGTK's
+            // JavaScript engine uses SIGUSR1 to pause threads for GC, so SIGUSR1 crashed the
+            // app (SIGSEGV, 20 Nov 2026).
             #[cfg(unix)]
             {
                 let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    use tokio::signal::unix::{signal, SignalKind};
-                    let Ok(mut usr1) = signal(SignalKind::user_defined1()) else { return };
-                    // The launcher looks for this marker before it signals a running copy.
-                    println!("codex-switcher:show-on-usr1 ready");
-                    while usr1.recv().await.is_some() {
-                        // GTK window calls are only safe on the main thread; a call from
-                        // this task crashed the app (SIGSEGV, 20 Nov 2026).
-                        let main = handle.clone();
-                        let _ = handle.run_on_main_thread(move || crate::tray::show_main_window_from_cmd(&main));
+                let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let fifo = dir.join("codex-switcher-show.fifo");
+                std::thread::spawn(move || {
+                    use std::ffi::CString;
+                    use std::io::Read;
+                    use std::os::unix::ffi::OsStrExt;
+                    use std::os::unix::fs::FileTypeExt;
+                    let is_fifo = std::fs::metadata(&fifo).map(|m| m.file_type().is_fifo()).unwrap_or(false);
+                    if !is_fifo {
+                        let _ = std::fs::remove_file(&fifo);
+                        let Ok(c) = CString::new(fifo.as_os_str().as_bytes()) else { return };
+                        if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+                            eprintln!("show-window pipe: mkfifo {} failed", fifo.display());
+                            return;
+                        }
+                    }
+                    loop {
+                        // Blocks until the launcher opens the pipe for writing.
+                        let Ok(mut f) = std::fs::File::open(&fifo) else { return };
+                        let mut buf = Vec::new();
+                        let _ = f.read_to_end(&mut buf);
+                        if buf.windows(4).any(|w| w == b"show") {
+                            let main = handle.clone();
+                            let _ = handle.run_on_main_thread(move || crate::tray::show_main_window_from_cmd(&main));
+                        }
                     }
                 });
             }
