@@ -89,7 +89,7 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
         };
         let request = String::from_utf8_lossy(&buffer[..size]);
         if let Some(code) = extract_code(&request, &expected_state) {
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<h1>Google authorization successful</h1><p>You can close this window and return to Codex Switcher.</p>";
+            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<h1>Google authorization successful</h1><p>You can close this window and return to T3 Account Switcher.</p>";
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = app_handle.emit("antigravity-oauth-callback-received", code);
             return;

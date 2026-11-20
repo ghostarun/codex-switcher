@@ -28,7 +28,7 @@ def install_icon(home):
     if shutil.which('gtk-update-icon-cache'):
         subprocess.run(['gtk-update-icon-cache','-f','-t',str(theme)],check=False)
     applications=home/'.local/share/applications'
-    entry='[Desktop Entry]\nType=Application\nName=Codex Switcher Personal\nExec="'+str(home/'.local/bin/codex-switcher')+'"\nTerminal=false\nCategories=Development;\nStartupWMClass=Codex-switcher\nIcon='+str(icon)+'\n'
+    entry='[Desktop Entry]\nType=Application\nName=T3 Account Switcher\nExec="'+str(home/'.local/bin/codex-switcher')+'"\nTerminal=false\nCategories=Development;\nStartupWMClass=Codex-switcher\nIcon='+str(icon)+'\n'
     write(applications/'codex-switcher.desktop',entry.encode(),0o644)
     if shutil.which('update-desktop-database'):
         subprocess.run(['update-desktop-database',str(applications)],check=False)

@@ -308,7 +308,7 @@ function App() {
           <div className="app-logo">
             <Zap size={18} />
           </div>
-          <h1>Codex Switcher <span className="app-version">{appVersion ? `v${appVersion}` : 'v—'}</span></h1>
+          <h1>T3 Account Switcher <span className="app-version">{appVersion ? `v${appVersion}` : 'v—'}</span></h1>
           <div className={`proxy-indicator ${proxyRunning ? 'on' : 'off'}`} title={proxyRunning ? 'Proxy running' : 'Proxy not started'}>
             <span className="proxy-dot" />
             {proxyRunning ? 'Proxy ON' : 'Proxy OFF'}

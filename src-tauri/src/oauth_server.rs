@@ -155,7 +155,7 @@ async fn handle_callback(listener: TcpListener, app_handle: AppHandle, expected_
         if let Some(code) = extract_oauth_code_from_request(&request, &expected_state) {
             // 发送成功 HTML 并通知前端
             let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
-                <html><body><h1>Authorization successful</h1><p>Connected to OpenAI. You can close this window and return to Codex Switcher.</p>\
+                <html><body><h1>Authorization successful</h1><p>Connected to OpenAI. You can close this window and return to T3 Account Switcher.</p>\
                 <script>setTimeout(() => window.close(), 3000)</script></body></html>";
             let _ = socket.write_all(response.as_bytes()).await;
 

@@ -35,7 +35,7 @@ if [[ -n "${existing}" ]]; then
       timeout 2 bash -c 'printf "show\n" > "$1"' _ "$pipe" 2>/dev/null && echo "asked the app to show its window" >>"$LOG"
     fi
     if command -v xdotool >/dev/null 2>&1; then
-      wid="$(xdotool search --name 'Codex Switcher' | head -1 || true)"
+      wid="$(xdotool search --onlyvisible --name '^(T3 Account Switcher|Codex Switcher)$' | head -1 || true)"
       [[ -n "$wid" ]] && xdotool windowactivate "$wid" 2>/dev/null || true
     fi
     exit 0

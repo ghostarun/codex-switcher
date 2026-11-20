@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Codex Switcher",
-  "version": "0.7.17",
+  "productName": "T3 Account Switcher",
+  "mainBinaryName": "codex-switcher",
+  "version": "0.8.0",
   "identifier": "com.codex.switcher",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Codex Switcher",
+        "title": "T3 Account Switcher",
         "width": 1200,
         "height": 760,
         "resizable": true,

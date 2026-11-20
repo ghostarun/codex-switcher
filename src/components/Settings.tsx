@@ -4,6 +4,7 @@ import { Palette, Server, Monitor, Wrench, Save, Github, Radio, Smartphone, Sear
 import { Account, effectiveKind } from '../hooks/useAccounts';
 import './Settings.css';
 import { WidgetSettings, DEFAULT_WIDGET, type WidgetOptions } from './WidgetSettings';
+import { Changelog } from './Changelog';
 
 interface AppSettings {
     widget: WidgetOptions;
@@ -897,8 +898,8 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
                 <h3><Github size={16} /> About</h3>
                 <div className="setting-item">
                     <div className="setting-info">
-                        <span className="setting-label">Codex Switcher</span>
-                        <span className="setting-desc">Multi-account switching + local proxy + usage statistics</span>
+                        <span className="setting-label">T3 Account Switcher</span>
+                        <span className="setting-desc">T3 helper: Codex and Claude account switching, T3 account broker, local proxy and usage statistics. Based on codex-switcher.</span>
                     </div>
                     <a
                         className="action-button github-link"
@@ -906,9 +907,10 @@ export function Settings({ accounts = [], onSetSessionAnchor }: SettingsProps = 
                         target="_blank"
                         rel="noopener noreferrer"
                     >
-                        <Github size={14} /> GitHub
+                        <Github size={14} /> Upstream
                     </a>
                 </div>
+                <Changelog />
             </div>
         </div >
     );

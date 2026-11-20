@@ -1,6 +1,6 @@
 [package]
 name = "codex-switcher"
-version = "0.7.17"
+version = "0.8.0"
 description = "Codex account switching, local proxy, and usage tracking"
 authors = ["xiaojian"]
 edition = "2021"

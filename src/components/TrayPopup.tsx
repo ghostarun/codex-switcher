@@ -125,7 +125,7 @@ export function TrayPopup() {
                 <div className="tp-title">
                     <div className="tp-logo">⚡</div>
                     <div>
-                        <div className="tp-name">Codex Switcher</div>
+                        <div className="tp-name">T3 Account Switcher</div>
                         <div className="tp-subtitle">Usage Monitor</div>
                     </div>
                 </div>

@@ -799,7 +799,7 @@ export function AddAccountModal({ isOpen, onClose, onAdd, onSuccess, reloginAcco
                             <div className="oauth-icon">◆</div>
                             <h3 style={{ marginBottom: '8px', color: 'var(--text-primary)' }}>Google Antigravity OAuth</h3>
                             <p className="oauth-desc">
-                                After auth, Gemini routes via Codex Switcher; does not change Codex OpenAI login.
+                                After auth, Gemini routes via T3 Account Switcher; does not change Codex OpenAI login.
                             </p>
                             <button
                                 className="btn btn-primary btn-full"

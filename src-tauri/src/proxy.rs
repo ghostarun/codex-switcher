@@ -1,4 +1,4 @@
-//! Codex Switcher - 本地 HTTP/WebSocket 代理服务器
+//! T3 Account Switcher - 本地 HTTP/WebSocket 代理服务器
 //!
 //! 透明代理：拦截 Codex CLI/App 请求，动态注入当前账号 Token 并转发。
 //! HTTP: Header 转发逻辑与官方 responses-api-proxy 一致
@@ -2275,7 +2275,7 @@ fn mark_current_banned(state: &ProxyState) {
                         let _ = std::process::Command::new("osascript")
                             .arg("-e")
                             .arg(format!(
-                                "display notification \"{}\" with title \"Codex Switcher\" subtitle \"Account ban detected\"",
+                                "display notification \"{}\" with title \"T3 Account Switcher\" subtitle \"Account ban detected\"",
                                 notify_name
                             ))
                             .output();
@@ -2593,7 +2593,7 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
             let _ = std::process::Command::new("osascript")
                 .arg("-e")
                 .arg(format!(
-                    "display notification \"{}\" with title \"Codex Switcher\" subtitle \"Automatic account switch\"",
+                    "display notification \"{}\" with title \"T3 Account Switcher\" subtitle \"Automatic account switch\"",
                     notify_msg
                 ))
                 .output();
@@ -2603,7 +2603,7 @@ fn do_switch(state: &ProxyState, new_id: &str, reason: SwitchReason) -> Result<(
     // 注入 WebSocket 消息标记（可配置，实验性）
     if inject_enabled {
         PENDING_INJECT_MSG.lock().ok().map(|mut msg| {
-            *msg = Some(format!("⚡ [Codex Switcher] Switched to {}", to_name));
+            *msg = Some(format!("⚡ [T3 Account Switcher] Switched to {}", to_name));
         });
     }
 
@@ -3533,7 +3533,7 @@ async fn handle_request(
                 "type": "invalid_request_error",
                 "code": "all_accounts_exhausted",
                 "message": format!(
-                    "[Codex Switcher] Account \"{}\" failed or exhausted its quota, and no usable fallback account remains. Open Codex Switcher to refresh quotas, sign in again, or select a healthy subscription account. The original upstream response was saved in the log. Account: {}.",
+                    "[T3 Account Switcher] Account \"{}\" failed or exhausted its quota, and no usable fallback account remains. Open T3 Account Switcher to refresh quotas, sign in again, or select a healthy subscription account. The original upstream response was saved in the log. Account: {}.",
                     triggering_account_name, triggering_account_name
                 ),
                 "param": null,

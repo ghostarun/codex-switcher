@@ -82,7 +82,7 @@ pub fn init(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let force_quit = MenuItem::with_id(
         app,
         "tray-force-quit",
-        "Force quit Codex Switcher",
+        "Force quit T3 Account Switcher",
         true,
         None::<&str>,
     )?;
@@ -320,7 +320,7 @@ fn toggle_popup(app: &AppHandle, position: tauri::PhysicalPosition<f64>) {
     let url = tauri::WebviewUrl::App("index.html".into());
 
     match WebviewWindowBuilder::new(app, label, url)
-        .title("Codex Switcher")
+        .title("T3 Account Switcher")
         .inner_size(popup_width, popup_height)
         .resizable(false)
         .decorations(false)
@@ -407,7 +407,7 @@ pub fn update_tray_menu(app: &AppHandle) {
                 match &acc.cached_quota {
                     Some(q) => (
                         format!(
-                            "Codex Switcher · Selected {name} · 5H {:.0}% · 7D {:.0}% (unverified)",
+                            "T3 Account Switcher · Selected {name} · 5H {:.0}% · 7D {:.0}% (unverified)",
                             q.five_hour_left, q.weekly_left
                         ),
                         format!(
@@ -416,19 +416,19 @@ pub fn update_tray_menu(app: &AppHandle) {
                         ),
                     ),
                     None => (
-                        format!("Codex Switcher · Selected {name} · quota unavailable"),
+                        format!("T3 Account Switcher · Selected {name} · quota unavailable"),
                         format!("Selected {name} · quota unavailable"),
                     ),
                 }
             } else {
                 (
-                    "Codex Switcher".to_string(),
+                    "T3 Account Switcher".to_string(),
                     "Quota unavailable".to_string(),
                 )
             }
         } else {
             (
-                "Codex Switcher - Not signed in".to_string(),
+                "T3 Account Switcher - Not signed in".to_string(),
                 "No selected account".to_string(),
             )
         }
