@@ -57,6 +57,23 @@ export function usableLeft(u: Omit<SlotUsage, 'id'> | undefined, now = Date.now(
   return Math.max(0, Math.min(100, live(u.left5, u.reset5), live(u.left7, u.reset7)));
 }
 
+/** Handoff candidate status for one Claude slot (the "Claude handoff" pane). An account is eligible only when it is
+ *  signed in, its sign-in did not fail, neither the weekly nor the 5h limit keeps it out now, and the headroom that
+ *  weekly limits allow is above the handoff threshold. (It used to look at the 5h window alone, so an account out for
+ *  the week showed as "Eligible" at 100% and handoffs and spawns could be sent to it.) */
+export type HandoffStatus = { tone: 'ok' | 'warn' | 'bad'; label: string; usable: number; eligible: boolean };
+export function handoffEligibility(input: { hasUsage: boolean; usage: Omit<SlotUsage, 'id'> | undefined; loginError?: string | null; signingIn?: boolean; floor?: number }, now = Date.now()): HandoffStatus {
+  const floor = input.floor ?? 10;
+  if (input.signingIn) return { tone: 'warn', label: 'Signing in…', usable: 0, eligible: false };
+  if (input.loginError) return { tone: 'bad', label: 'Sign-in failed', usable: 0, eligible: false };
+  if (!input.hasUsage) return { tone: 'warn', label: 'Sign in', usable: 0, eligible: false };
+  const out = limitOut(input.usage, now);
+  if (out) return { tone: 'bad', label: `${out.kind === '7d' ? 'Out for the week' : '5h limit'}${out.until != null ? ` · back ${istWhen(out.until * 1000, now)}` : ''}`, usable: 0, eligible: false };
+  const usable = usableLeft(input.usage, now);
+  if (usable <= floor) return { tone: 'bad', label: 'Below threshold', usable, eligible: false };
+  return { tone: 'ok', label: 'Eligible', usable, eligible: true };
+}
+
 type ClaudeWindowLike = { label: string; used_percent: number; resets_at?: string | null };
 /** Claude usage windows → slot usage (session and the all-models weekly window). */
 export function claudeSlotUsage(id: string, usage: { windows: ClaudeWindowLike[] } | null | undefined): SlotUsage {

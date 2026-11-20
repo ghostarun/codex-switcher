@@ -1,7 +1,8 @@
 // Detail tabs under the account cards: Two-PC diagram, priming timeline, Claude handoff.
 import { useState } from 'react';
 import { BrokerPane, brokerTabCount } from './BrokerPane';
-import { ago, claudeSession, countdown, eventTone, type ClaudeSlot, type PcNode, type PrimingData, type PrimingEvent, type T3Broker, type T3Status, type TwoPcStatus } from './dashboardData';
+import { claudeSlotUsage, handoffEligibility } from '../widgetAccounts';
+import { ago, countdown, eventTone, type ClaudeSlot, type PcNode, type PrimingData, type PrimingEvent, type T3Broker, type T3Status, type TwoPcStatus } from './dashboardData';
 
 type Tab = 'pc' | 'prime' | 'handoff' | 'threads' | 'broker';
 const DAY = 24 * 60 * 60_000;
@@ -197,7 +198,7 @@ function PrimingPane({ data, error, rows, now }: { data: PrimingData | null; err
 
 // ---------------- Claude handoff ----------------
 
-function HandoffPane({ claude, t3, handoff, handoffError, onToggleHandoff }: Props) {
+function HandoffPane({ claude, t3, handoff, handoffError, onToggleHandoff, now }: Props) {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const toggle = async () => { if (handoff == null) return; setSaving(true); try { await onToggleHandoff(!handoff); } finally { setSaving(false); } };
@@ -216,15 +217,16 @@ function HandoffPane({ claude, t3, handoff, handoffError, onToggleHandoff }: Pro
     </div>
     <div>
       {claude.map(slot => {
-        const session = claudeSession(slot.usage);
-        const left = session ? Math.max(0, 100 - session.used_percent) : null;
+        const elig = handoffEligibility({ hasUsage: !!slot.usage, usage: claudeSlotUsage(slot.account.id, slot.usage), loginError: slot.loginError, signingIn: slot.signingIn }, now);
         const profile = t3?.connected ? t3.profiles.find(p => p.id === slot.account.id) : undefined;
-        const status = profile?.active_threads ? ['t3', 'Active in T3'] : profile?.selected_threads ? ['t3', 'Current in T3']
-          : !slot.usage ? ['warn', 'Sign in'] : left != null && left <= 10 ? ['bad', 'Below threshold'] : ['ok', 'Eligible'];
+        // An account that cannot take work shows why, even when T3 has a thread on it; the T3 marker only labels eligible ones.
+        const status = !elig.eligible ? [elig.tone, elig.label]
+          : profile?.active_threads ? ['t3', 'Active in T3'] : profile?.selected_threads ? ['t3', 'Current in T3'] : [elig.tone, elig.label];
+        const left = elig.usable;
         return <div className="dash-hrow" key={slot.account.id}>
           <b>{slot.account.label}</b>
-          <div className="t"><span className="zone" title="Handoff threshold" /><i style={{ width: `${left ?? 0}%` }} /></div>
-          <span className="pct">{left == null ? '—' : `${Math.round(left)}%`}</span>
+          <div className="t"><span className="zone" title="Handoff threshold" /><i style={{ width: `${left}%` }} /></div>
+          <span className="pct">{slot.usage ? `${Math.round(left)}%` : '—'}</span>
           <span className={`status ${status[0]}`}><span className="dot" />{status[1]}</span>
           <button className="dash-act path" onClick={() => void copy(slot.account.id, slot.account.config_dir)} title={`T3 Settings → Providers → Claude → Home path:\n${slot.account.config_dir}`}>
             {copied === slot.account.id ? 'Copied' : 'Copy home path'}</button>

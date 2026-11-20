@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const dir = mkdtempSync(join(tmpdir(), 'widget-accounts-'));
 try {
   execFileSync('./node_modules/.bin/tsc', [process.env.WIDGET_ACCOUNTS_SOURCE ?? 'src/components/widgetAccounts.ts', '--outDir', dir, '--target', 'es2022', '--module', 'es2022', '--skipLibCheck']);
-  const { brokerOffLabel, selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, claudeSlotNumber, limitOut, usableLeft, claudeSlotUsage, byReturn } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
+  const { brokerOffLabel, selectWidgetAccounts, activeClaudeIds, selectSmartAccounts, freshBroker, brokerActiveIds, claudeUsagePriority, brokerSwapLine, istTime, istWhen, emailName, CLAUDE_SLOT_IDS, claudeSlotNumber, limitOut, usableLeft, claudeSlotUsage, byReturn, handoffEligibility } = await import(`data:text/javascript;base64,${readFileSync(join(dir, 'widgetAccounts.js')).toString('base64')}`);
   const accounts = ['default', 'secondary', 'tertiary'].map(id => ({ id }));
   const ids = rows => rows.map(a => a.id);
   const now = Date.parse('2026-11-09T21:00:00Z');
@@ -143,5 +143,23 @@ try {
     const status=report({upcoming:[{kind:'scheduled_resume',title:'Past',account:'default',at:new Date(now-1000).toISOString()},{kind:'scheduled_resume',title:'Future',account:'tertiary',at:new Date(now+60_000).toISOString()}]});
     assert.equal(brokerSwapLine(status,now),'Resume check 02:31');
     assert.equal(brokerSwapLine({...status,upcoming:status.upcoming.slice(0,1)},now),null);
+  });
+  test('handoff eligibility: weekly-exhausted, failed sign-in and 5h-spent accounts are never eligible (screenshot 21 Nov)',()=>{
+    const h=3600, S=t=>Math.round(t/1000), nowS=S(now), win=(u5,u7,r5,r7)=>claudeSlotUsage('x',{windows:[{label:'Session (5h)',used_percent:u5,resets_at:r5},{label:'Weekly · all models',used_percent:u7,resets_at:r7}]});
+    const iso=sec=>new Date(sec*1000).toISOString();
+    const ok=handoffEligibility({hasUsage:true,usage:win(0,10,iso(nowS+3*h),iso(nowS+90*h))},now);
+    assert.deepEqual([ok.eligible,ok.label,ok.tone],[true,'Eligible','ok']); assert.equal(ok.usable,90,'bar shows weekly-capped headroom');
+    const wk=handoffEligibility({hasUsage:true,usage:win(0,100,iso(nowS+2*h),iso(nowS+90*h))},now);
+    assert.equal(wk.eligible,false,'5h window 100% left but the weekly limit is spent'); assert.match(wk.label,/^Out for the week · back /); assert.equal(wk.tone,'bad'); assert.equal(wk.usable,0);
+    const five=handoffEligibility({hasUsage:true,usage:win(100,10,iso(nowS+h),iso(nowS+90*h))},now);
+    assert.equal(five.eligible,false); assert.match(five.label,/^5h limit · back /);
+    const low=handoffEligibility({hasUsage:true,usage:win(95,10,iso(nowS+h),iso(nowS+90*h))},now);
+    assert.deepEqual([low.eligible,low.label],[false,'Below threshold']);
+    const bad=handoffEligibility({hasUsage:true,usage:win(0,10,iso(nowS+h),iso(nowS+90*h)),loginError:'Claude sign-in timed out after 10 minutes.'},now);
+    assert.deepEqual([bad.eligible,bad.label,bad.tone],[false,'Sign-in failed','bad'],'a failed sign-in is not a candidate even with an old reading');
+    assert.deepEqual(handoffEligibility({hasUsage:false,usage:undefined},now),{tone:'warn',label:'Sign in',usable:0,eligible:false});
+    assert.equal(handoffEligibility({hasUsage:true,usage:win(0,10,iso(nowS+h),iso(nowS+90*h)),signingIn:true},now).eligible,false);
+    const back=handoffEligibility({hasUsage:true,usage:win(0,100,iso(nowS-h),iso(nowS-h))},now);
+    assert.equal(back.eligible,true,'a weekly reset that has passed makes the account eligible again');
   });
 } finally { rmSync(dir, { recursive: true, force: true }); }
