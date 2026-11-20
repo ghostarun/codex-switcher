@@ -223,3 +223,32 @@
 .dash-notice-x { position: absolute; top: 4px; right: 6px; background: none; border: 0; color: var(--d-mu); font-size: 16px; cursor: pointer; line-height: 1; padding: 2px 4px; }
 .dash-notice-x:hover { color: var(--d-text); }
 @media (max-width: 520px) { .dash-prov { flex-wrap: wrap; } .dash-prov .dash-rule { flex-basis: 100%; order: 3; } }
+
+/* ---- T3 broker tab ---- */
+.dash-bk-off h4 { display: flex; gap: 6px; align-items: center; margin: 0 0 4px; font-size: 13px; }
+.dash-bk-off code { font-size: 10px; }
+.dash-bk-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--d-mu); }
+.dash-bk-head b { color: var(--d-text); }
+.dash-bk-h { margin: 14px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--d-mu); }
+.dash-bk-rows { display: grid; gap: 4px; }
+.dash-bk-row { display: grid; grid-template-columns: 28px 24px minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
+  padding: 6px 8px; border: 1px solid var(--d-line); border-radius: 8px; background: var(--d-panel2); font-size: 12px; }
+.dash-bk-row.run { border-color: color-mix(in srgb, var(--d-claude) 45%, var(--d-line)); box-shadow: inset 3px 0 0 var(--d-claude); }
+.dash-bk-row.out .nm { color: var(--d-mu); }
+.dash-bk-row .rk { color: var(--d-mu); font-variant-numeric: tabular-nums; }
+.dash-bk-row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-bk-row .bs { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.dash-bk-row .th { color: var(--d-mu); font-size: 11px; white-space: nowrap; }
+.dash-bk-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.dash-bk-ev { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--d-line); font-size: 12px; }
+.dash-bk-ev .ti { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-bk-ev .meta { grid-column: 2; color: var(--d-mu); font-size: 11px; }
+@media (max-width: 900px) { .dash-bk-cols { grid-template-columns: 1fr; gap: 0; } }
+@media (max-width: 520px) {
+  .dash-bk-row { grid-template-columns: 24px minmax(0, 1fr) auto; }
+  .dash-bk-row .rk { display: none; }
+  .dash-bk-row .th { grid-row: 1; grid-column: 3; }
+  .dash-bk-row .bs { grid-column: 1 / -1; justify-content: flex-start; }
+}
+.dash-bk-clicks { margin-top: 6px; }
+.dash-bk-clicks > summary { cursor: pointer; font-size: 11px; color: var(--d-mu); padding: 4px 0; }

@@ -38,8 +38,10 @@ export type PrimingData = {
 };
 export type T3Status = { connected: boolean; profiles: { id: string; active_threads: number; selected_threads: number }[] };
 export type BrokerThread = { title: string; active: boolean; model: string | null; updatedAt: string | null };
-export type BrokerAccount = { switcherId: string; activeTurns: number; threads: number; threadList?: BrokerThread[]; limit: { state: 'available' | 'stopped' | 'unknown'; until: string | null } };
-export type T3Broker = { available: true; connected: boolean; generatedAt: string; accounts: BrokerAccount[] } | { available: false; reason: string };
+export type BrokerAccount = { instanceId?: string; switcherId: string; activeTurns: number; threads: number; threadList?: BrokerThread[]; limit: { state: 'available' | 'stopped' | 'unknown'; until: string | null }; tier?: string | null; rank?: number | null; isNext?: boolean };
+export type BrokerRecent = { at: string; kind: 'moved' | 'resumed' | 'scheduled'; title: string; from: string | null; to: string | null };
+export type BrokerUpcoming = { kind: 'scheduled_resume' | 'needs_click' | 'pending'; title: string; account: string | null; at: string | null };
+export type T3Broker = { available: true; connected: boolean; generatedAt: string; accounts: BrokerAccount[]; state?: string; brokerPid?: number; versionVerified?: boolean; recent?: BrokerRecent[]; upcoming?: BrokerUpcoming[] } | { available: false; reason: string };
 export type ClaudeAccount = { id: string; label: string; config_dir: string; tag?: string | null; color?: string | null };
 
 export const useNextPreview = () => usePoll<NextPreview>('get_next_account_options', 10_000, 'accounts-updated');

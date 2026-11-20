@@ -1,8 +1,9 @@
 // Detail tabs under the account cards: Two-PC diagram, priming timeline, Claude handoff.
 import { useState } from 'react';
+import { BrokerPane, brokerTabCount } from './BrokerPane';
 import { ago, claudeSession, countdown, eventTone, type ClaudeSlot, type PcNode, type PrimingData, type PrimingEvent, type T3Broker, type T3Status, type TwoPcStatus } from './dashboardData';
 
-type Tab = 'pc' | 'prime' | 'handoff' | 'threads';
+type Tab = 'pc' | 'prime' | 'handoff' | 'threads' | 'broker';
 const DAY = 24 * 60 * 60_000;
 
 type Props = {
@@ -32,12 +33,15 @@ export function DashboardTabs(props: Props) {
         <span className="cnt">{props.handoff == null ? '…' : props.handoff ? 'on' : 'off'}</span></button>
       <button role="tab" aria-selected={tab === 'threads'} className={tab === 'threads' ? 'on' : ''} onClick={() => choose('threads')}>◎ T3 threads
         <span className="cnt">{running == null ? '…' : `${running} running`}</span></button>
+      <button role="tab" aria-selected={tab === 'broker'} className={tab === 'broker' ? 'on' : ''} onClick={() => choose('broker')}>⇆ T3 broker
+        {(() => { const c = brokerTabCount(props.broker, props.now); return <span className={`cnt ${c.warn ? 'warn' : ''}`}>{c.text}</span>; })()}</button>
     </div>
     <div className="dash-pane">
       {tab === 'pc' && <TwoPcPane status={props.twoPc} error={props.twoPcError} now={props.now} />}
       {tab === 'prime' && <PrimingPane data={props.priming} error={props.primingError} rows={rows} now={props.now} />}
       {tab === 'handoff' && <HandoffPane {...props} />}
       {tab === 'threads' && <ThreadsPane claude={props.claude} broker={props.broker} now={props.now} />}
+      {tab === 'broker' && <BrokerPane claude={props.claude} broker={props.broker} now={props.now} />}
     </div>
   </section>;
 }

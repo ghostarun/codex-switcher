@@ -18,6 +18,9 @@ covers our changes only. Dates are IST.
 - Each Claude account carries a short coloured tag (e.g. MR green, RT red) on its card and in the
   widget, edited from the card's menu.
 - Any number of Claude accounts, added and removed from the cards (8 in use).
+- **T3 broker tab** on the Accounts page: broker state, the account rotation in the order the broker
+  will use it (rank, tier, next, running threads, accounts out and when they're back), upcoming
+  scheduled resumes, and recent moves. Threads that need a click in T3 are folded into one line.
 - Changelog shown in Settings → About.
 
 ## 0.7.17 local (Oct–Nov 2026)
