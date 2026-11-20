@@ -58,6 +58,8 @@ body.is-quota-overlay,
 .qo-acct.dim .qo-nm { color: #94a3b8; }
 .qo-acct-head { display: flex; align-items: center; gap: 4px; min-width: 0; margin-bottom: 1px; }
 .qo-pv { flex: none; color: var(--pc); font-size: 7px; font-weight: 800; letter-spacing: .4px; }
+.qo-badge { padding: 1px 4px; border-radius: 4px; background: #475569; color: #fff; font-size: 7.5px; font-weight: 800; letter-spacing: .3px; line-height: 1.2; box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+.qo-badge-sm { flex: none; padding: 0 3px; font-size: 7px; }
 .qo-nm { min-width: 0; overflow: hidden; color: #f1f5f9; font-size: 9.5px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; }
 .qo-tag { flex: none; margin-left: auto; padding: 1px 4px; border-radius: 4px; background: rgba(148, 163, 184, .14); color: #94a3b8; font-size: 7px; font-weight: 650; letter-spacing: .3px; white-space: nowrap; }
 .qo-tag.live { background: rgba(52, 211, 153, .16); color: #6ee7b7; }

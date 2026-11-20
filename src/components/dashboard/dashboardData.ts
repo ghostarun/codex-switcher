@@ -40,7 +40,7 @@ export type T3Status = { connected: boolean; profiles: { id: string; active_thre
 export type BrokerThread = { title: string; active: boolean; model: string | null; updatedAt: string | null };
 export type BrokerAccount = { switcherId: string; activeTurns: number; threads: number; threadList?: BrokerThread[]; limit: { state: 'available' | 'stopped' | 'unknown'; until: string | null } };
 export type T3Broker = { available: true; connected: boolean; generatedAt: string; accounts: BrokerAccount[] } | { available: false; reason: string };
-export type ClaudeAccount = { id: string; label: string; config_dir: string };
+export type ClaudeAccount = { id: string; label: string; config_dir: string; tag?: string | null; color?: string | null };
 
 export const useNextPreview = () => usePoll<NextPreview>('get_next_account_options', 10_000, 'accounts-updated');
 export const useTwoPc = () => usePoll<TwoPcStatus>('get_two_pc_status', 5_000);
@@ -110,7 +110,7 @@ export function useClaudeSlots() {
   const reload = useCallback(async () => {
     const accounts = await invoke<ClaudeAccount[]>('get_claude_accounts');
     const known = new Map(slotsRef.current.map(s => [s.account.id, s]));
-    setSlots(accounts.map(account => known.get(account.id) ?? { account, usage: null, error: null, loading: false, signingIn: false, loginError: null, overrides: [] }));
+    setSlots(accounts.map(account => { const k = known.get(account.id); return k ? { ...k, account } : null; }).map((k, i) => k ?? { account: accounts[i], usage: null, error: null, loading: false, signingIn: false, loginError: null, overrides: [] }));
     setListError(null);
     accounts.filter(a => !known.has(a.id)).forEach(a => void refreshOne(a.id));
     return accounts;
@@ -132,7 +132,7 @@ export function useClaudeSlots() {
   const addSlot = useCallback(async () => { const added = await invoke<ClaudeAccount>('add_claude_account'); await reload(); return added; }, [reload]);
   /** Parks an added slot's folder (renamed, never deleted). */
   const removeSlot = useCallback(async (id: string) => { const parked = await invoke<string>('remove_claude_account', { accountId: id }); await reload(); return parked; }, [reload]);
-  return { slots, listError, refreshOne, refreshAll, signIn, addSlot, removeSlot };
+  return { slots, listError, refreshOne, refreshAll, signIn, addSlot, removeSlot, reload };
 }
 
 // ---- Pure helpers ----

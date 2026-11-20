@@ -6606,6 +6606,22 @@ pub fn run() {
                     "../icons/128x128@2x.png"
                 ))?)?;
             }
+            // Closing the window only hides it, and GNOME shows no tray icon to bring it back.
+            // The launcher sends SIGUSR1 to a running copy when it is started again from the
+            // dock or app grid; that shows the main window.
+            #[cfg(unix)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::signal::unix::{signal, SignalKind};
+                    let Ok(mut usr1) = signal(SignalKind::user_defined1()) else { return };
+                    // The launcher looks for this marker before it signals a running copy.
+                    println!("codex-switcher:show-on-usr1 ready");
+                    while usr1.recv().await.is_some() {
+                        crate::tray::show_main_window_from_cmd(&handle);
+                    }
+                });
+            }
             // ── Deep link 监听：codexswitch:// + ccswitch:// ──
             // 收到 URL 后解析，把结果 emit 到前端"deep-link://import-pending"事件，
             // 由前端弹确认框，用户点"导入"才会调 add_relay_account 落库。
@@ -6932,6 +6948,7 @@ pub fn run() {
             claude_accounts::get_claude_accounts,
             claude_accounts::add_claude_account,
             claude_accounts::remove_claude_account,
+            claude_accounts::set_claude_account_tag,
             claude_accounts::get_claude_auth_overrides,
             claude_t3::get_claude_t3_status,
             t3_broker::get_t3_broker_status,

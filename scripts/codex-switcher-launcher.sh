@@ -21,17 +21,33 @@ unset APPIMAGE APPDIR_ORIGINAL OW_NEXT || true
 
 # If already running, do not start a second copy (it fails to bind :18080 and looks "broken").
 # Match only the real binary path end-anchored (avoid matching this script / tooling).
-existing="$(pgrep -f "/Applications/Codex-Switcher.AppDir/usr/bin/codex-switcher$" | head -1 || true)"
+existing="$(pgrep -u "$(id -u)" -x codex-switcher | head -1 || true)"
 if [[ -n "${existing}" ]]; then
   cmd="$(ps -o args= -p "$existing" 2>/dev/null || true)"
   if [[ "$cmd" == *"/usr/bin/codex-switcher"* && "$cmd" != *bash* ]]; then
     echo "already running pid=$existing — raising window" >>"$LOG"
+    # A closed window is only hidden (unmapped), which xdotool cannot bring back. Builds that
+    # carry the marker below show their main window on SIGUSR1; older builds would be killed
+    # by it, so only signal a binary that has the marker.
+    if grep -qaF 'codex-switcher:show-on-usr1' "$(readlink -f "/proc/$existing/exe" 2>/dev/null || echo "$BIN")" 2>/dev/null; then
+      kill -USR1 "$existing" 2>/dev/null && echo "sent SIGUSR1 to show the window" >>"$LOG"
+    fi
     if command -v xdotool >/dev/null 2>&1; then
       wid="$(xdotool search --name 'Codex Switcher' | head -1 || true)"
       [[ -n "$wid" ]] && xdotool windowactivate "$wid" 2>/dev/null || true
     fi
     exit 0
   fi
+fi
+
+# Started from inside a T3 agent session? systemd stops those t3code-*.scope units (and kills everything in
+# them, with no log line) when the session ends. Hand the app to its own user unit instead (10 Nov 2026).
+if [[ -z "${CODEX_SWITCHER_DETACHED:-}" ]] && grep -q 't3code-' /proc/self/cgroup 2>/dev/null \
+   && command -v systemd-run >/dev/null 2>&1; then
+  echo "inside agent scope ($(cut -d: -f3 /proc/self/cgroup)); relaunching as codex-switcher-live.service" >>"$LOG"
+  systemctl --user reset-failed codex-switcher-live.service >/dev/null 2>&1 || true
+  exec systemd-run --user --unit=codex-switcher-live --collect --quiet \
+    -E CODEX_SWITCHER_DETACHED=1 -E DISPLAY="${DISPLAY:-:0}" -E XAUTHORITY="${XAUTHORITY:-}" "$0" "$@"
 fi
 
 if [[ -z "${DISPLAY:-}" ]]; then

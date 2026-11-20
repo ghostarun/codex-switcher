@@ -14,6 +14,7 @@ import {
 import { DashboardTabs } from './DashboardTabs';
 import { ResetCreditsModal, type ResetOutcome } from '../ResetCreditsModal';
 import { ConfirmModal } from '../ConfirmModal';
+import { ClaudeTagEditor } from '../AccountEditors';
 import type { AntigravityModelQuota } from '../AntigravityQuota';
 import { relayCurrentState } from '../../utils/relayCurrent';
 import {
@@ -135,6 +136,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
       {claudeNotice && <ClaudeSetupNotice notice={claudeNotice} onClose={() => setClaudeNotice(null)} />}
       <section className="dash-grid">{claude.slots.map((slot, index) => <ClaudeCard key={slot.account.id} slot={slot} index={index} now={now}
         t3={t3.data} priming={priming.data} duplicateOf={duplicates[slot.account.id]} onRefresh={() => void claude.refreshOne(slot.account.id, true)} onSignIn={() => void claude.signIn(slot.account.id)}
+        onTagSaved={claude.reload}
         onRemove={claudeSlotNumber(slot.account.id) != null && claudeSlotNumber(slot.account.id)! > 6 ? () => void removeClaude(slot.account.id, slot.account.label) : undefined} />)}</section>
     </>}
     {claude.listError && <p className="dash-alert" role="alert">Claude accounts: {claude.listError}</p>}
@@ -526,13 +528,15 @@ function ClaudeSetupNotice({ notice, onClose }: { notice: ClaudeNotice; onClose:
   </div>;
 }
 
-function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onSignIn, onRemove }: {
-  slot: ClaudeSlot; index: number; duplicateOf?: string; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void; onRemove?: () => void;
+function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onSignIn, onRemove, onTagSaved }: {
+  slot: ClaudeSlot; index: number; duplicateOf?: string; now: number; t3: T3Status | null; priming: PrimingData | null; onRefresh: () => void; onSignIn: () => void; onRemove?: () => void; onTagSaved: () => Promise<unknown>;
 }) {
   const { account, usage, error, loading, signingIn, loginError, overrides } = slot;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [editTag, setEditTag] = useState(false);
   const [copied, setCopied] = useState(false);
   const menu: MenuItem[] = [
+    { label: 'Tag & colour…', title: 'The short tag shown on this card and in the widget', onSelect: () => setEditTag(true) },
     { label: copied ? 'Folder path copied' : 'Copy folder path (T3 home path)', title: account.config_dir,
       onSelect: () => void navigator.clipboard.writeText(account.config_dir).then(() => setCopied(true), () => setCopied(false)) },
     ...(onRemove ? [{ label: 'Remove account…', danger: true, title: 'Hide this slot; its folder and login are kept', onSelect: () => setConfirmRemove(true) }] : []),
@@ -546,7 +550,8 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
 
   return <article className={`dash-card claude ${t3Badge ? 'current' : ''} ${sessionLeft != null && sessionLeft <= 10 ? 'low' : ''} ${out ? `out-${out.kind}` : ''}`}>
     <div className="dash-top">
-      <span className="dash-av">{claudeSlotNumber(account.id) ?? index + 1}</span>
+      <span className={`dash-av${account.tag ? ' tagged' : ''}`} style={account.tag && account.color ? { background: account.color } : undefined}
+        title={account.tag ? `${account.tag} · ${account.label}` : account.label}>{account.tag ?? claudeSlotNumber(account.id) ?? index + 1}</span>
       <span className="dash-name" title={usage?.account ?? account.label}>{account.label}{usage?.account ? ` · ${usage.account}` : ''}</span>
       {t3Badge && <span className="dash-b t3" title={`${profile!.selected_threads} unsettled T3 thread(s); ${profile!.active_threads} active turn(s)`}>{t3Badge}</span>}
       {usage ? <span className="dash-b" title={usage.rate_limit_tier ?? undefined}>{claudePlan(usage)}</span> : !loading && <span className="dash-b warn">Sign in</span>}
@@ -576,6 +581,7 @@ function ClaudeCard({ slot, index, now, t3, priming, duplicateOf, onRefresh, onS
       <button className="dash-act" disabled={loading || signingIn} onClick={onRefresh} title="Refresh usage" aria-label="Refresh usage"><RefreshCw size={12} className={loading ? 'spinning' : ''} /></button>
       <CardMenu items={menu} />
     </div>
+    {editTag && <ClaudeTagEditor account={account} onClose={() => setEditTag(false)} onSaved={onTagSaved} />}
     {onRemove && <ConfirmModal isOpen={confirmRemove} title={`Remove ${account.label}?`}
       message={<p>{account.label}{usage?.account ? ` (${usage.account})` : ''} disappears from the cards, widget and priming.<br /><br />
         Its folder is renamed, not deleted, so the login can be restored. Remove or repoint its T3 provider too, or T3 keeps using that login.</p>}

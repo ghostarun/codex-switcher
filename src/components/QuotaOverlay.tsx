@@ -57,11 +57,19 @@ function Meter({ name, ariaName, left, resetAt, weekly, showReset }: { name: str
 }
 
 /** Provider-striped account block: stripe colour says Codex or Claude, the tag says its state. */
-function AccountBlock({ provider, name, title, tag, dim, stale, children }: { provider: 'codex' | 'claude'; name: string; title?: string; tag?: { text: string; tone?: 'live' | 'stop'; title?: string } | null; dim?: boolean; stale?: string | null; children: ReactNode }) {
+type SlotBadge = { tag?: string | null; color?: string | null };
+/** The account's own tag in its colour (e.g. "MR" in green); falls back to the provider name. */
+function AccountBadge({ provider, badge }: { provider: 'codex' | 'claude'; badge?: SlotBadge }) {
+    return badge?.tag
+        ? <span className="qo-pv qo-badge" style={{ background: badge.color ?? undefined }}>{badge.tag}</span>
+        : <span className="qo-pv">{provider === 'codex' ? 'CODEX' : 'CLAUDE'}</span>;
+}
+
+function AccountBlock({ provider, name, title, tag, dim, stale, badge, children }: { provider: 'codex' | 'claude'; name: string; title?: string; tag?: { text: string; tone?: 'live' | 'stop'; title?: string } | null; dim?: boolean; stale?: string | null; badge?: SlotBadge; children: ReactNode }) {
     return (
         <div className={`qo-acct ${provider}${dim ? ' dim' : ''}`}>
             <div className="qo-acct-head" title={title}>
-                <span className="qo-pv">{provider === 'codex' ? 'CODEX' : 'CLAUDE'}</span>
+                <AccountBadge provider={provider} badge={badge} />
                 <span className="qo-nm">{name}</span>
                 {stale && <span className="qo-stale" title={stale}>stale</span>}
                 {tag && <span className={`qo-tag${tag.tone ? ` ${tag.tone}` : ''}`} title={tag.title}>{tag.text}</span>}
@@ -71,7 +79,7 @@ function AccountBlock({ provider, name, title, tag, dim, stale, children }: { pr
     );
 }
 
-function ClaudeAccountMeters({ accountId, label, showFable, showResets, brokerAccount, t3, initialUsage, onName }: { accountId: string; label: string; showFable: boolean; showResets: boolean; brokerAccount?: BrokerAccount; t3?: { active_threads: number; selected_threads: number }; initialUsage?: ClaudeUsageData | null; onName?: (id: string, name: string) => void }) {
+function ClaudeAccountMeters({ accountId, label, badge, showFable, showResets, brokerAccount, t3, initialUsage, onName }: { accountId: string; label: string; badge?: SlotBadge; showFable: boolean; showResets: boolean; brokerAccount?: BrokerAccount; t3?: { active_threads: number; selected_threads: number }; initialUsage?: ClaudeUsageData | null; onName?: (id: string, name: string) => void }) {
     const [usage, setUsage] = useState<ClaudeUsageData | null>(initialUsage ?? null);
     const [error, setError] = useState<string | null>(null);
     useEffect(() => {
@@ -111,7 +119,7 @@ function ClaudeAccountMeters({ accountId, label, showFable, showResets, brokerAc
         : brokerAccount?.isNext ? { text: 'NEXT', title: 'The broker moves the next limited thread here' }
         : plan ? { text: plan } : null;
     return (
-        <AccountBlock provider="claude" name={emailName(usage?.account) ?? label} title={[label, usage?.account, plan].filter(Boolean).join(' · ')}
+        <AccountBlock provider="claude" badge={badge} name={emailName(usage?.account) ?? label} title={[label, usage?.account, plan].filter(Boolean).join(' · ')}
             tag={tag} dim={stopped} stale={error ? (usage ? `Showing last known usage: ${error}` : error) : null}>
             <Meter name="5H" ariaName={`${label} 5-hour quota`} showReset={showResets} {...session} />
             <Meter name="7D" ariaName={`${label} weekly quota`} showReset={showResets} weekly {...weekly} />
@@ -128,7 +136,7 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
     const [dock, setDock] = useState<'left' | 'right' | null>(null);
     const [claudeNames, setClaudeNames] = useState<Record<string, string>>({});
     const rememberClaudeName = useCallback((id: string, name: string) => setClaudeNames(n => n[id] === name ? n : { ...n, [id]: name }), []);
-    const [claudeAccounts, setClaudeAccounts] = useState<{ id: string; label: string }[]>([]);
+    const [claudeAccounts, setClaudeAccounts] = useState<{ id: string; label: string; tag?: string | null; color?: string | null }[]>([]);
     const [claudeActivity, setClaudeActivity] = useState<ClaudeActivity | null>(null);
     const [brokerStatus, setBrokerStatus] = useState<BrokerStatus | null>(null);
     const smartState = useRef<{codex: SmartState | null; claude: SmartState | null}>({codex:null,claude:null});
@@ -155,7 +163,7 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                     invoke<{ matching_id: string | null }>('get_sync_status'),
                     invoke<{ quota_widget_identity?: string; widget?: WidgetOptions }>('get_settings'),
                     invoke<{ local: { last_served?: { key: string }; last_request_at?: number } | null }>('get_two_pc_status'),
-                    invoke<{ id: string; label: string }[]>('get_claude_accounts'),
+                    invoke<{ id: string; label: string; tag?: string | null; color?: string | null }[]>('get_claude_accounts'),
                     invoke<ClaudeActivity>('get_claude_t3_status').catch(() => null),
                 ]);
                 const selected = accounts.find(a => a.id === currentId);
@@ -296,13 +304,13 @@ export function QuotaOverlay({ embedded = false }: { embedded?: boolean } = {}) 
                 </AccountBlock>;
             })}
             {widget.show_codex && !codexAccounts.length && <div className="qo-empty">No Codex account available</div>}
-            {widget.show_claude && visibleClaudeAccounts.map(account => <ClaudeAccountMeters key={account.id} accountId={account.id} label={`Claude ${account.label}`} showFable={widget.show_fable} showResets={widget.show_resets}
+            {widget.show_claude && visibleClaudeAccounts.map(account => <ClaudeAccountMeters key={account.id} accountId={account.id} label={`Claude ${account.label}`} badge={claudeAccounts.find(a => a.id === account.id)} showFable={widget.show_fable} showResets={widget.show_resets}
                 brokerAccount={broker?.accounts?.find(a=>a.switcherId===account.id)} t3={broker ? undefined : claudeActivity?.connected ? claudeActivity.profiles.find(p => p.id === account.id) : undefined}
                 initialUsage={widget.claude_account_mode === 'smart' ? claudeReadings.current.raw[account.id] : null} onName={rememberClaudeName} />)}
             {outRows.length > 0 && <div className="qo-out" aria-label="Accounts at a limit, soonest back first">
                 {outRows.map(r => <div className={`qo-limited-chip ${r.provider} k${r.kind}`} key={`${r.provider}:${r.id}`}
                     title={`${r.provider === 'codex' ? 'Codex' : 'Claude'} ${r.name} · ${KIND_TEXT[r.kind]} · back ${istWhen(r.until == null ? null : r.until * 1000)} IST`}>
-                    <span className="qo-lk">{KIND_TAG[r.kind]}</span><span className="qo-ln">{r.name}</span><span className="qo-lt">{istWhen(r.until == null ? null : r.until * 1000)}</span>
+                    <span className="qo-lk">{KIND_TAG[r.kind]}</span>{r.provider === 'claude' && claudeAccounts.find(a => a.id === r.id)?.tag && <span className="qo-badge qo-badge-sm" style={{ background: claudeAccounts.find(a => a.id === r.id)?.color ?? undefined }}>{claudeAccounts.find(a => a.id === r.id)!.tag}</span>}<span className="qo-ln">{r.name}</span><span className="qo-lt">{istWhen(r.until == null ? null : r.until * 1000)}</span>
                 </div>)}
             </div>}
             {swapLine && <div className="qo-swap-line" title={`${swapLine} (IST)`}>{swapLine}</div>}

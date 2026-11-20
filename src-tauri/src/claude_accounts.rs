@@ -15,6 +15,59 @@ pub struct ClaudeAccount {
     pub id: String,
     pub label: String,
     pub config_dir: String,
+    /// Short tag (e.g. "IC") and colour ("#2563eb") shown on the card and the widget; set by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct SlotTag { pub tag: String, pub color: String }
+
+fn tags_path(home: &Path) -> PathBuf { home.join(".codex-switcher/claude-tags.json") }
+
+/// 1-3 letters or digits, upper-cased; colour as #rrggbb. Anything else is refused.
+fn clean_tag(tag: &str, color: &str) -> Result<SlotTag, String> {
+    let tag = tag.trim().to_ascii_uppercase();
+    if tag.is_empty() || tag.len() > 3 || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Use 1 to 3 letters or digits for the tag".into());
+    }
+    let color = color.trim().to_ascii_lowercase();
+    if color.len() != 7 || !color.starts_with('#') || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Use a colour like #2563eb".into());
+    }
+    Ok(SlotTag { tag, color })
+}
+
+/// Saved tags, ignoring any entry that is no longer valid. A missing or unreadable file means no tags.
+fn read_tags(home: &Path) -> std::collections::BTreeMap<String, SlotTag> {
+    std::fs::read(tags_path(home)).ok()
+        .and_then(|raw| serde_json::from_slice::<std::collections::BTreeMap<String, SlotTag>>(&raw).ok())
+        .unwrap_or_default().into_iter()
+        .filter(|(id, t)| is_slot_id(id) && clean_tag(&t.tag, &t.color).is_ok())
+        .collect()
+}
+
+fn write_tag(home: &Path, id: &str, tag: Option<SlotTag>) -> Result<(), String> {
+    if !is_slot_id(id) { return Err("Unknown Claude account".into()); }
+    let mut tags = read_tags(home);
+    match tag { Some(t) => { tags.insert(id.into(), t); } None => { tags.remove(id); } }
+    let path = tags_path(home);
+    std::fs::create_dir_all(path.parent().ok_or("Settings folder unavailable")?).map_err(|_| "Cannot save Claude account tag")?;
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = std::fs::write(&tmp, serde_json::to_vec_pretty(&tags).map_err(|_| "Cannot encode Claude account tags")?)
+        .and_then(|_| std::fs::rename(&tmp, &path)).map_err(|_| "Cannot save Claude account tag".to_string());
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
+}
+
+/// Sets (or, with an empty tag, clears) the tag and colour of one Claude slot.
+#[tauri::command]
+pub fn set_claude_account_tag(account_id: String, tag: String, color: String) -> Result<(), String> {
+    let home = dirs::home_dir().ok_or("Home directory unavailable")?;
+    let value = if tag.trim().is_empty() { None } else { Some(clean_tag(&tag, &color)?) };
+    write_tag(&home, &account_id, value)
 }
 
 /// N for an added slot id `account-N`; strict, so an id can never become an unexpected path.
@@ -85,7 +138,9 @@ pub fn prepare_login_dir(root: &Path) -> Result<(), String> {
 }
 
 fn account_for(home: &Path, id: &str) -> Result<ClaudeAccount, String> {
-    Ok(ClaudeAccount { id: id.into(), label: label_for(id), config_dir: resolve_root(home, id)?.to_string_lossy().into_owned() })
+    let saved = read_tags(home).remove(id);
+    Ok(ClaudeAccount { id: id.into(), label: label_for(id), config_dir: resolve_root(home, id)?.to_string_lossy().into_owned(),
+        tag: saved.as_ref().map(|t| t.tag.clone()), color: saved.map(|t| t.color) })
 }
 
 #[tauri::command]
@@ -216,6 +271,17 @@ mod tests {
         // The freed number is reused; 9 is taken by the symlink, so the next after 7 is 10.
         assert_eq!(add_in(&home).unwrap().id, "account-7");
         assert_eq!(add_in(&home).unwrap().id, "account-10");
+        // Tags: validated, upper-cased, cleared with None, and shown on the account.
+        assert!(clean_tag("toolong", "#123456").is_err() && clean_tag("a-b", "#123456").is_err() && clean_tag("", "#123456").is_err());
+        assert!(clean_tag("MR", "green").is_err() && clean_tag("MR", "#12345g").is_err());
+        write_tag(&home, "account-8", Some(clean_tag("mr", "#16A34A").unwrap())).unwrap();
+        write_tag(&home, "default", Some(clean_tag("IC", "#2563eb").unwrap())).unwrap();
+        assert!(write_tag(&home, "../x", None).is_err());
+        let eight = account_for(&home, "account-8").unwrap();
+        assert_eq!((eight.tag.as_deref(), eight.color.as_deref()), (Some("MR"), Some("#16a34a")));
+        write_tag(&home, "account-8", None).unwrap();
+        assert!(account_for(&home, "account-8").unwrap().tag.is_none());
+        assert_eq!(account_for(&home, "default").unwrap().tag.as_deref(), Some("IC"));
         assert_eq!(std::fs::metadata(root.join("account-10")).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(home).unwrap();
     }
