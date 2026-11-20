@@ -38,3 +38,14 @@ multiple ChatGPT / Relay accounts. Routing rules from
 This project deals with proxying chat completion APIs — don't ask glance
 to "research" the OpenAI / Claude wire format. Read the official docs
 yourself or look at `proxy.rs` directly.
+
+## Tarun: build placement
+
+Keep this Legion checkout for source editing. Do not run local Cargo/Tauri builds,
+frontend production builds or tests that regenerate Switcher build output here.
+Use `switcher-build-thinkstation` to stage committed source and
+`switcher-build-thinkstation --build` to build on ThinkStation. Commit intended
+source changes before staging; the helper refuses tracked changes. The local
+Cargo guard deliberately refuses compiler calls. Do not bypass it with a target
+path or environment override. Keep the installed local app running; installing or
+restarting it is a separate operation. DentoBot, Docker and ROS paths are unrelated.
