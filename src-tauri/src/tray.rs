@@ -1,11 +1,4 @@
-use std::{
-    process::Command,
-    sync::{
-        OnceLock,
-    },
-    thread,
-    time::Duration,
-};
+use std::sync::OnceLock;
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -14,7 +7,6 @@ use tauri::{
     AppHandle, Manager,
 };
 
-static QUOTA_FOCUS_MONITOR: OnceLock<()> = OnceLock::new();
 static TRAY_QUOTA_SUMMARY: OnceLock<tauri::menu::MenuItem<tauri::Wry>> = OnceLock::new();
 
 /// 初始化系统托盘
@@ -125,6 +117,15 @@ pub fn init(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             "tray-force-quit" => {
                 eprintln!("[Tray] Force quit requested — killing other instances, then exiting");
                 let my_pid = std::process::id();
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/FI", "IMAGENAME eq codex-switcher.exe", "/FI", &format!("PID ne {my_pid}")])
+                        .creation_flags(0x08000000)
+                        .status();
+                }
+                #[cfg(not(windows))]
                 let _ = std::process::Command::new("sh")
                     .arg("-c")
                     .arg(format!(
@@ -159,33 +160,7 @@ pub fn init(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn show_quota_overlay(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window("quota-overlay").is_none() {
-        let mut builder = WebviewWindowBuilder::new(
-            app,
-            "quota-overlay",
-            tauri::WebviewUrl::App("index.html".into()),
-        )
-        .title("Codex Quota")
-        .inner_size(174.0, 60.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false);
-        if let Ok(Some(monitor)) = app.primary_monitor() {
-            let scale = monitor.scale_factor();
-            builder = builder.position(
-                (monitor.position().x as f64 + monitor.size().width as f64) / scale - 260.0,
-                monitor.position().y as f64 / scale + 72.0,
-            );
-        }
-        builder.build().map_err(|e| e.to_string())?;
-    }
-    monitor_quota_overlay_focus(app);
-    Ok(())
+    crate::widget_ctl::ensure_window(app)
 }
 
 pub fn toggle_quota_overlay(app: &AppHandle) -> Result<bool, String> {
@@ -197,103 +172,10 @@ pub fn toggle_quota_overlay(app: &AppHandle) -> Result<bool, String> {
         store.save()?;
         enabled
     };
+    crate::widget_ctl::notify_settings_changed();
     use tauri::Emitter;
     let _ = app.emit("settings-updated", ());
     Ok(enabled)
-}
-
-fn monitor_quota_overlay_focus(app: &AppHandle) {
-    QUOTA_FOCUS_MONITOR.get_or_init(|| {
-        let app = app.clone();
-        thread::spawn(move || {
-            let mut last_visibility = None;
-            let mut last_top = None;
-            // The window manager forgets a hidden window's place, so remember where the user left it.
-            let position_file = dirs::home_dir().map(|h| h.join(".codex-switcher/widget-position.json"));
-            let mut remembered: Option<tauri::PhysicalPosition<i32>> = position_file.as_ref()
-                .and_then(|f| std::fs::read(f).ok())
-                .and_then(|raw| serde_json::from_slice::<(i32, i32)>(&raw).ok())
-                .map(|(x, y)| tauri::PhysicalPosition::new(x, y));
-            loop {
-                let settings = app.state::<crate::AppState>().store.lock()
-                    .map(|s| s.settings.widget.clone()).unwrap_or_default();
-                let show = settings.enabled && (settings.visibility == "always"
-                    || app_window_focused(&settings.visibility));
-                if let Some(window) = app.get_webview_window("quota-overlay") {
-                    if last_top != Some(settings.always_on_top) {
-                        let _ = window.set_always_on_top(settings.always_on_top);
-                        last_top = Some(settings.always_on_top);
-                    }
-                    if last_visibility == Some(true) {
-                        if let Ok(position) = window.outer_position() {
-                            if remembered != Some(position) {
-                                remembered = Some(position);
-                                if let Some(file) = position_file.as_ref().filter(|_| !crate::WIDGET_DOCKED.load(std::sync::atomic::Ordering::Relaxed)) {
-                                    let _ = std::fs::write(file, serde_json::to_vec(&(position.x, position.y)).unwrap_or_default());
-                                }
-                            }
-                        }
-                    }
-                    if last_visibility != Some(show) {
-                        if show {
-                            let _ = window.show();
-                            if let Some(position) = remembered {
-                                let _ = window.set_position(position);
-                                let (window, delayed) = (window.clone(), position);
-                                thread::spawn(move || {
-                                    thread::sleep(Duration::from_millis(150));
-                                    let _ = window.set_position(delayed);
-                                });
-                            }
-                        } else { let _ = window.hide(); }
-                        last_visibility = Some(show);
-                    }
-                }
-                thread::sleep(Duration::from_millis(700));
-            }
-        });
-    });
-}
-
-fn matches_widget_app(class: &str, mode: &str) -> bool {
-    let class = class.to_ascii_lowercase();
-    // Keep the draggable widget visible when it temporarily owns focus.
-    if class.contains("codex quota") { return true; }
-    let t3 = class.contains("t3-code") || class.contains("t3 code") || class.contains("t3code");
-    let codex = (class.contains("codex") && !class.contains("switcher")) || class.contains("chatgpt");
-    match mode { "t3" => t3, "codex" => codex, "either" => t3 || codex, _ => false }
-}
-
-#[cfg(target_os = "linux")]
-fn app_window_focused(mode: &str) -> bool {
-    let Ok(active) = Command::new("xprop").args(["-root", "_NET_ACTIVE_WINDOW"]).output() else { return false; };
-    let active = String::from_utf8_lossy(&active.stdout);
-    let Some(id) = active.split('#').nth(1).and_then(|s| s.split_whitespace().next()) else { return false; };
-    let Ok(class) = Command::new("xprop").args(["-id", id, "WM_CLASS"]).output() else { return false; };
-    if matches_widget_app(&String::from_utf8_lossy(&class.stdout), mode) { return true; }
-    // Overlay shares the Switcher's WM_CLASS; identify its own window title only.
-    let Ok(name) = Command::new("xprop").args(["-id", id, "_NET_WM_NAME"]).output() else { return false; };
-    String::from_utf8_lossy(&name.stdout).contains("Codex Quota")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn app_window_focused(_mode: &str) -> bool { false }
-
-#[cfg(test)]
-mod widget_tests {
-    use super::*;
-    #[test]
-    fn widget_matches_t3_without_matching_switcher() {
-        assert!(matches_widget_app("WM_CLASS = \"t3-code\", \"T3 Code\"", "t3"));
-        assert!(!matches_widget_app("codex-switcher", "codex"));
-        assert!(!matches_widget_app("firefox", "either"));
-        assert!(matches_widget_app("Codex", "either"));
-        assert!(!matches_widget_app("Codex", "t3"));
-        assert!(crate::account::WidgetSettings::default().validate().is_ok());
-        let mut settings = crate::account::WidgetSettings::default();
-        settings.scale = f64::NAN;
-        assert!(settings.validate().is_err());
-    }
 }
 
 /// 显示/隐藏 tray popup 窗口

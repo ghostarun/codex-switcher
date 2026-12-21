@@ -110,15 +110,29 @@ export function brokerActiveIds(status: BrokerStatus): string[] {
   return [...(status.accounts ?? [])].filter(a => a.activeTurns > 0 || a.threads > 0)
     .sort((a,b) => b.activeTurns - a.activeTurns || b.threads - a.threads).map(a => a.switcherId);
 }
+export function brokerActiveRunningIds(status: BrokerStatus): string[] {
+  return [...(status.accounts ?? [])].filter(a => a.activeTurns > 0)
+    .sort((a, b) => b.activeTurns - a.activeTurns || b.threads - a.threads).map(a => a.switcherId);
+}
 export function claudeUsagePriority(usage: SlotUsage[], now = Date.now()): string[] {
-  const expiring = (a: SlotUsage) => a.left7 != null && a.left7 >= 10 && a.reset7 != null && a.reset7 * 1000 > now && a.reset7 * 1000 - now <= 48 * 3600_000;
+  const twHours = (a: SlotUsage) => a.reset7 != null && a.reset7 * 1000 > now ? (a.reset7 * 1000 - now) / 3_600_000 : null;
+  const expiring = (a: SlotUsage) => { const tw = twHours(a); return a.left7 != null && a.left7 >= 10 && tw != null && tw <= 48; };
+  const lowSession = (a: SlotUsage) => a.left5 != null && a.left5 < 25;
+  const urgency = (a: SlotUsage) => { const tw = twHours(a); return tw != null && tw > 0 && a.left7 != null ? a.left7 / tw : -1; };
   const headroom = (a: SlotUsage) => Math.min(a.left5 ?? -1, a.left7 ?? -1);
-  return [...usage].sort((a,b) => Number(expiring(b)) - Number(expiring(a))
-    || (expiring(a) && expiring(b) ? a.reset7! - b.reset7! : headroom(b) - headroom(a))).map(a => a.id);
+  return [...usage].sort((a, b) => Number(expiring(b)) - Number(expiring(a))
+    || Number(lowSession(a)) - Number(lowSession(b))
+    || urgency(b) - urgency(a)
+    || headroom(b) - headroom(a)
+    || (a.reset7 ?? Infinity) - (b.reset7 ?? Infinity)).map(a => a.id);
 }
 
-// Pure refresh transition. Only confirmed priority changes wait for a second sample;
-// activity, limits, membership and slot-count changes take effect immediately.
+// Smart selection with stable on-screen ordering:
+// - Promotes ALL actively running accounts (up to count), then fills by broker rank / urgency.
+// - Active, limit, priority/use-first tier, membership, and slot-count changes apply immediately.
+// - Idle accounts keep their existing slot unless a challenger beats an incumbent by > 5 urgency
+//   points (or broker rank promotes a priority/use-first account), and rows already visible keep
+//   their relative order so the list never jumps around.
 export function selectSmartAccounts<T extends WidgetAccount>({ accounts, count, activeIds, priorityIds, usage = [], broker = null, previous = null, now = Date.now() }:
   { accounts: T[]; count: number; activeIds: string[]; priorityIds: string[]; usage?: SlotUsage[]; broker?: BrokerStatus | null; previous?: SmartState | null; now?: number }):
   { accounts: T[]; limited: LimitedAccount<T>[]; state: SmartState } {
@@ -128,21 +142,101 @@ export function selectSmartAccounts<T extends WidgetAccount>({ accounts, count, 
     const out = limitOut(usage.find(a => a.id === account.id), now);
     if (b?.limit.state === 'stopped') {
       const at = b.limit.until ? Date.parse(b.limit.until) / 1000 : NaN;
-      limited.push({account, until: Number.isFinite(at) ? at : out?.until ?? null, kind: out?.kind ?? 'stop'});
-    } else if (b?.limit.state !== 'available' && out) limited.push({account, until: out.until, kind: out.kind});
+      const validBrokerUntil = Number.isFinite(at) && at * 1000 > now ? at : null;
+      limited.push({ account, until: validBrokerUntil ?? out?.until ?? null, kind: out?.kind ?? 'stop' });
+    } else if (b?.limit.state !== 'available' && out) limited.push({ account, until: out.until, kind: out.kind });
   }
   limited.sort(byReturn);
   const eligible = accounts.filter(a => !limited.some(l => l.account.id === a.id));
-  const first = activeIds.find(id => eligible.some(a => a.id === id));
-  const ranked = [...(broker?.accounts ?? [])].filter(a => a.rank != null).sort((a,b) => a.rank! - b.rank!).map(a => a.switcherId);
-  const priorities = [...ranked,...priorityIds];
-  const desired = [...new Set([...(first ? [first] : []), ...priorities, ...eligible.map(a => a.id)])].filter(id => eligible.some(a => a.id === id)).slice(0,Math.max(1,Math.min(MAX_WIDGET_SLOTS,count)));
-  const immediateKey = JSON.stringify([activeIds[0] ?? '', first ?? '', count, accounts.map(a=>a.id).sort(), limited.map(l=>[l.account.id,l.until]).sort(), broker?.accounts?.map(a=>[a.switcherId,a.limit.state,a.limit.until]).sort() ?? null]);
-  const same = (a: string[] | null, b: string[]) => JSON.stringify(a) === JSON.stringify(b);
-  const immediate = !previous || previous.immediateKey !== immediateKey;
-  const ids = immediate || same(previous?.ids ?? null, desired) || same(previous?.pending ?? null, desired) ? desired : previous!.ids;
-  const state = {ids, immediateKey, pending:same(ids,desired) ? null : desired};
-  return {accounts:ids.map(id=>eligible.find(a=>a.id===id)).filter((a):a is T=>a!=null),limited,state};
+  const eligibleSet = new Set(eligible.map(a => a.id));
+  const limit = Math.max(1, Math.min(MAX_WIDGET_SLOTS, count));
+
+  const activePinned = [...new Set(activeIds.filter(id => eligibleSet.has(id)))].slice(0, limit);
+  const rankedAccounts = [...(broker?.accounts ?? [])]
+    .filter(a => a.rank != null && eligibleSet.has(a.switcherId))
+    .sort((a, b) => a.rank! - b.rank!);
+  const tierPinned = rankedAccounts
+    .filter(a => a.tier === 'priority' || a.tier === 'use-first')
+    .map(a => a.switcherId);
+  const rankedIds = rankedAccounts.map(a => a.switcherId);
+  const orderedPool = [...new Set([...activePinned, ...tierPinned, ...rankedIds, ...priorityIds, ...eligible.map(a => a.id)])]
+    .filter(id => eligibleSet.has(id));
+
+  // Score idle accounts on a 0-100 scale for anti-jitter replacement comparison (> 5pt gap required).
+  const idleScore = (id: string): number => {
+    const u = usage.find(x => x.id === id);
+    if (!u) return 0;
+    const tw = u.reset7 != null && u.reset7 * 1000 > now ? (u.reset7 * 1000 - now) / 3_600_000 : null;
+    if (tw != null && tw > 0 && u.left7 != null) return Math.min(100, (u.left7 / tw) * 15);
+    return usableLeft(u, now);
+  };
+
+  const mustInclude = [...new Set([...activePinned, ...tierPinned])].slice(0, limit);
+  const prevIdle = (previous?.ids ?? []).filter(id => eligibleSet.has(id) && !mustInclude.includes(id));
+
+  let chosenIds: string[];
+  if (!previous) {
+    chosenIds = orderedPool.slice(0, limit);
+  } else {
+    const slotsLeft = Math.max(0, limit - mustInclude.length);
+    const keptIdle = prevIdle.slice(0, slotsLeft);
+    const challengers = orderedPool.filter(id => !mustInclude.includes(id) && !keptIdle.includes(id));
+    // Fill any open slots first.
+    while (keptIdle.length < slotsLeft && challengers.length > 0) {
+      keptIdle.push(challengers.shift()!);
+    }
+    // Only swap an incumbent idle row if a challenger beats it decisively (> 5 pts) or outranks it via broker.
+    if (keptIdle.length > 0 && challengers.length > 0) {
+      for (const ch of challengers) {
+        const chScore = idleScore(ch);
+        const chBrokerIdx = rankedIds.indexOf(ch);
+        let worstIdx = -1;
+        let worstScore = Infinity;
+        for (let i = 0; i < keptIdle.length; i++) {
+          const inc = keptIdle[i];
+          const incScore = idleScore(inc);
+          const incBrokerIdx = rankedIds.indexOf(inc);
+          const brokerWins = chBrokerIdx >= 0 && incBrokerIdx >= 0 && chBrokerIdx + 1 < incBrokerIdx;
+          if ((chScore - incScore > 5 || brokerWins) && incScore < worstScore) {
+            worstScore = incScore;
+            worstIdx = i;
+          }
+        }
+        if (worstIdx >= 0) keptIdle[worstIdx] = ch;
+      }
+    }
+    // Keep existing on-screen rows in their prior relative order; new promotions sit at the top.
+    const selectedSet = new Set([...mustInclude, ...keptIdle]);
+    const prevOrder = previous.ids.filter(id => selectedSet.has(id));
+    const newcomers = orderedPool.filter(id => selectedSet.has(id) && !prevOrder.includes(id));
+    // Always keep actively running accounts at the top; preserve order for stable idle rows.
+    const activeSet = new Set(activePinned);
+    const rest = [...newcomers.filter(id => !activeSet.has(id)), ...prevOrder.filter(id => !activeSet.has(id))];
+    chosenIds = [...activePinned, ...rest].slice(0, limit);
+  }
+
+  const immediateKey = JSON.stringify([activePinned, tierPinned, limit, accounts.map(a => a.id).sort(), limited.map(l => [l.account.id, l.until]).sort()]);
+  const state: SmartState = { ids: chosenIds, immediateKey, pending: null };
+  return { accounts: chosenIds.map(id => eligible.find(a => a.id === id)).filter((a): a is T => a != null), limited, state };
+}
+
+export function antigravityLimitedAccounts(
+  accounts: { instanceId: string; label: string; enabled: boolean; state: string; checkAfter?: number | null; windows: { kind: string; group: string; left: number | null; resetAt: number | null }[] }[],
+  now = Date.now(),
+): { id: string; label: string; until: number | null; kind: LimitKind }[] {
+  const out: { id: string; label: string; until: number | null; kind: LimitKind }[] = [];
+  for (const a of accounts) {
+    if (!a.enabled) continue;
+    const gemini = a.windows.filter(w => w.group.startsWith('gemini') && w.kind !== 'other');
+    const spentWin = gemini.filter(w => w.left != null && w.left <= 0 && (w.resetAt == null || w.resetAt > now));
+    if (a.state !== 'limited' && spentWin.length === 0) continue;
+    const weeklySpent = spentWin.find(w => w.kind === 'weekly');
+    const kind: LimitKind = weeklySpent ? '7d' : spentWin.length ? '5h' : 'stop';
+    const times = spentWin.map(w => w.resetAt).filter((t): t is number => t != null && Number.isFinite(t));
+    const untilMs = times.length ? Math.max(...times) : (a.checkAfter ?? null);
+    out.push({ id: a.instanceId, label: a.label, until: untilMs != null ? Math.floor(untilMs / 1000) : null, kind });
+  }
+  return out.sort(byReturn);
 }
 export const istTime = (at?: string | number | null): string => {
   if (at == null || !Number.isFinite(typeof at === 'number' ? at : Date.parse(at))) return 'unknown';

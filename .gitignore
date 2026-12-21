@@ -26,3 +26,6 @@ dist-ssr
 # Rust/Tauri
 src-tauri/target
 docs/
+
+# Windows GNU builds: WebView2Loader.dll staged by scripts/windows/build-installer.ps1
+src-tauri/windows-gnu/

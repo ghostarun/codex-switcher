@@ -9,6 +9,8 @@ export type WidgetOptions = {
   opacity: number;
   show_codex: boolean;
   show_claude: boolean;
+  show_antigravity: boolean;
+  show_antigravity_other: boolean;
   show_fable: boolean;
   show_resets: boolean;
   codex_account_mode: 'active' | 'selected' | 'smart';
@@ -20,7 +22,7 @@ export type WidgetOptions = {
 };
 export const DEFAULT_WIDGET: WidgetOptions = {
   t3_broker_integration: false, enabled: true, visibility: 't3', always_on_top: true, scale: 1, opacity: .94,
-  show_codex: true, show_claude: true, show_fable: false, show_resets: true,
+  show_codex: true, show_claude: true, show_antigravity: true, show_antigravity_other: false, show_fable: false, show_resets: true,
   codex_account_mode: 'active', claude_account_mode: 'active',
   codex_account_count: 1, claude_account_count: 1,
   codex_account_ids: [], claude_account_ids: ['default'],
@@ -35,7 +37,7 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
     return () => { active = false; };
   }, []);
   const update = <K extends keyof WidgetOptions>(key: K, next: WidgetOptions[K]) => onChange({ ...value, [key]: next });
-  const toggle = (key: 't3_broker_integration' | 'enabled' | 'always_on_top' | 'show_codex' | 'show_claude' | 'show_fable' | 'show_resets', label: string, description: string) =>
+  const toggle = (key: 't3_broker_integration' | 'enabled' | 'always_on_top' | 'show_codex' | 'show_claude' | 'show_antigravity' | 'show_antigravity_other' | 'show_fable' | 'show_resets', label: string, description: string) =>
     <div className="setting-item" key={key}><div className="setting-info"><span className="setting-label">{label}</span><span className="setting-desc">{description}</span></div><label className="toggle"><input type="checkbox" aria-label={label} checked={value[key]} onChange={e => update(key, e.target.checked)} /><span className="toggle-slider" /><span className={`toggle-text ${value[key] ? 'on' : ''}`}>{value[key] ? 'On' : 'Off'}</span></label></div>;
   const accountControls = (provider: 'codex' | 'claude', candidates: { id: string; name: string }[]) => {
     const label = provider === 'codex' ? 'Codex' : 'Claude';
@@ -76,11 +78,13 @@ export function WidgetSettings({ value, onChange, children, accounts = [] }: { a
     {toggle('show_claude', 'Claude limits', 'Show Claude subscription session and weekly quota remaining.')}
     {value.show_claude && accountControls('claude', claudeSlots)}
     {value.show_claude && toggle('show_fable', 'Fable limit', 'Also show the weekly Fable allowance when your Claude plan reports one.')}
+    {toggle('show_antigravity', 'Antigravity limits', 'Show T3 Antigravity accounts with their Gemini 5-hour and weekly quota.')}
+    {value.show_antigravity && toggle('show_antigravity_other', 'Antigravity Claude and GPT limits', 'Also show the Claude and GPT quota pools of each Antigravity account. Off by default.')}
     {toggle('t3_broker_integration', 'T3 broker integration', 'Live Claude status from the account broker.')}
     {toggle('show_resets', 'Reset countdowns', 'Display time remaining until each quota resets.')}
     <div className="setting-item"><div className="setting-info"><span className="setting-label">Size · {Math.round(value.scale * 100)}%</span></div><input aria-label="Widget size" type="range" min="80" max="180" step="10" value={value.scale * 100} onChange={e => update('scale', Number(e.target.value) / 100)} /></div>
     <div className="setting-item"><div className="setting-info"><span className="setting-label">Background opacity · {Math.round(value.opacity * 100)}%</span></div><input aria-label="Widget opacity" type="range" min="40" max="100" step="1" value={value.opacity * 100} onChange={e => update('opacity', Number(e.target.value) / 100)} /></div>
     {children}
-    <p className="setting-desc">Drag the widget header to move it. Save settings to apply. Enable at least one provider.</p>
+    <p className="setting-desc">Drag anywhere on the widget to move it, or drag to a screen edge to tuck into a hover-peek rail. Save settings to apply. Enable at least one provider.</p>
   </section>;
 }

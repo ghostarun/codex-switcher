@@ -14,6 +14,7 @@ const CALLBACK_PATH: &str = "/oauth-callback";
 
 struct PendingLogin {
     redirect_uri: String,
+    state: String,
 }
 
 static PENDING_LOGIN: OnceLock<Mutex<Option<PendingLogin>>> = OnceLock::new();
@@ -54,7 +55,10 @@ pub async fn start_antigravity_oauth_login(
     let auth_url = oauth::build_authorize_url(&config, &redirect_uri, &state)?;
 
     *pending_login().lock().map_err(|_| "Login flow state lock is unavailable")? =
-        Some(PendingLogin { redirect_uri });
+        Some(PendingLogin {
+            redirect_uri,
+            state: state.clone(),
+        });
 
     let app = app_handle.clone();
     let handle = tokio::spawn(async move {
@@ -120,6 +124,73 @@ pub async fn complete_oauth_login(code: String) -> Result<AntigravityCredential,
     oauth::complete_credential(&client, &config, &code, &redirect_uri).await
 }
 
+#[tauri::command]
+pub fn submit_antigravity_oauth_callback(
+    app_handle: AppHandle,
+    input: String,
+) -> Result<(), String> {
+    let expected_state = pending_login()
+        .lock()
+        .map_err(|_| "Login flow state lock is unavailable")?
+        .as_ref()
+        .map(|p| p.state.clone())
+        .ok_or_else(|| "Start Google sign-in first before pasting a callback URL".to_string())?;
+    let code = extract_code_from_callback_input(&input, &expected_state)?;
+    if let Ok(mut slot) = callback_task().lock() {
+        if let Some(task) = slot.take() {
+            task.abort();
+        }
+    }
+    app_handle
+        .emit("antigravity-oauth-callback-received", code)
+        .map_err(|e| format!("Failed to deliver callback code: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_antigravity_oauth_login() {
+    if let Ok(mut slot) = callback_task().lock() {
+        if let Some(task) = slot.take() {
+            task.abort();
+        }
+    }
+    if let Ok(mut slot) = pending_login().lock() {
+        *slot = None;
+    }
+}
+
+fn extract_code_from_callback_input(input: &str, expected_state: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Paste the callback URL from your browser address bar".to_string());
+    }
+    let parsed = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        Url::parse(trimmed).map_err(|_| "Invalid callback URL".to_string())?
+    } else {
+        let query = trimmed.trim_start_matches('?');
+        Url::parse(&format!("http://localhost{CALLBACK_PATH}?{query}"))
+            .map_err(|_| "Invalid callback URL".to_string())?
+    };
+    let query: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+    if let Some(err) = query.get("error") {
+        return Err(format!("Google returned an OAuth error: {err}"));
+    }
+    match query.get("state").map(String::as_str) {
+        Some(state) if state == expected_state => {}
+        _ => {
+            return Err(
+                "Callback state does not match the active sign-in session. Start Google sign-in again."
+                    .to_string(),
+            )
+        }
+    }
+    query
+        .get("code")
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| "Callback URL does not contain an authorization code".to_string())
+}
+
 pub fn take_pending_redirect_uri() -> Result<String, String> {
     pending_login()
         .lock()
@@ -142,5 +213,27 @@ mod tests {
             extract_code("GET /other?code=abc&state=s1 HTTP/1.1\r\n\r\n", "s1"),
             None
         );
+    }
+
+    #[test]
+    fn manual_callback_extracts_code_and_checks_state() {
+        assert_eq!(
+            extract_code_from_callback_input(
+                "http://localhost:51121/oauth-callback?state=s1&code=abc123&scope=x",
+                "s1"
+            )
+            .unwrap(),
+            "abc123"
+        );
+        assert!(extract_code_from_callback_input(
+            "http://localhost:51121/oauth-callback?state=wrong&code=abc123",
+            "s1"
+        )
+        .is_err());
+        assert!(extract_code_from_callback_input(
+            "http://localhost:51121/oauth-callback?error=access_denied",
+            "s1"
+        )
+        .is_err());
     }
 }

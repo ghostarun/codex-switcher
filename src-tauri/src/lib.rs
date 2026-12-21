@@ -33,6 +33,7 @@ mod claude_t3;
 mod t3_broker;
 mod broker_control;
 mod claude_priming;
+mod claude_renew;
 mod scheduler;
 pub mod sentinel;
 mod session_affinity;
@@ -45,6 +46,7 @@ mod token_heal;
 mod token_tracker;
 mod tray;
 mod usage;
+mod widget_ctl;
 
 use account::{Account, AccountStore};
 use chrono::Utc;
@@ -308,61 +310,6 @@ fn toggle_quota_overlay(app: tauri::AppHandle) -> Result<bool, String> {
 #[tauri::command]
 fn get_two_pc_status() -> two_pc::Status { two_pc::status() }
 
-pub static WIDGET_DOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Slides the widget to the nearest screen edge as a slim handle, or restores
-/// it. Returns the edge it is docked to ("left" / "right"), or "" once restored.
-#[tauri::command]
-fn dock_quota_overlay(window: tauri::WebviewWindow, docked: bool) -> Result<String, String> {
-    static SAVED: std::sync::Mutex<Option<(tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>> = std::sync::Mutex::new(None);
-    if window.label() != "quota-overlay" { return Err("Invalid widget window".into()); }
-    let mut saved = SAVED.lock().map_err(|e| e.to_string())?;
-    if !docked {
-        if let Some((position, size)) = saved.take() {
-            window.set_resizable(true).map_err(|e| e.to_string())?;
-            window.set_size(size).map_err(|e| e.to_string())?;
-            window.set_position(position).map_err(|e| e.to_string())?;
-            window.set_resizable(false).map_err(|e| e.to_string())?;
-        }
-        WIDGET_DOCKED.store(false, std::sync::atomic::Ordering::Relaxed);
-        return Ok(String::new());
-    }
-    let position = window.outer_position().map_err(|e| e.to_string())?;
-    let size = window.outer_size().map_err(|e| e.to_string())?;
-    let monitor = window.current_monitor().map_err(|e| e.to_string())?
-        .or(window.primary_monitor().map_err(|e| e.to_string())?)
-        .ok_or("No monitor found")?;
-    let scale = monitor.scale_factor();
-    let (handle_w, handle_h) = ((20.0 * scale).round() as i32, (88.0 * scale).round() as i32);
-    let (mx, my) = (monitor.position().x, monitor.position().y);
-    let (mw, mh) = (monitor.size().width as i32, monitor.size().height as i32);
-    let right = position.x + size.width as i32 / 2 >= mx + mw / 2;
-    let x = if right { mx + mw - handle_w } else { mx };
-    let y = position.y.clamp(my, (my + mh - handle_h).max(my));
-    if saved.is_none() { *saved = Some((position, size)); }
-    WIDGET_DOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
-    // A non-resizable GTK window keeps its old size hints, so unlock it while it shrinks.
-    window.set_resizable(true).map_err(|e| e.to_string())?;
-    window.set_min_size(Some(tauri::PhysicalSize::new(1u32, 1u32))).map_err(|e| e.to_string())?;
-    window.set_size(tauri::PhysicalSize::new(handle_w as u32, handle_h as u32)).map_err(|e| e.to_string())?;
-    // The window manager keeps a window on screen, so move it only after it has shrunk.
-    let mover = window.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        let _ = mover.set_position(tauri::PhysicalPosition::new(x, y));
-    });
-    Ok(if right { "right" } else { "left" }.into())
-}
-
-#[tauri::command]
-fn resize_quota_overlay(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
-    if window.label() != "quota-overlay" || !width.is_finite() || !height.is_finite()
-        || !(130.0..=800.0).contains(&width) || !(35.0..=1400.0).contains(&height) {
-        return Err("Invalid widget dimensions".into());
-    }
-    window.set_size(tauri::LogicalSize::new(width, height)).map_err(|e| e.to_string())
-}
-
 /// 更新全局设置
 #[tauri::command]
 fn update_settings(
@@ -532,6 +479,7 @@ fn update_settings(
     }
 
     app.emit("settings-updated", ()).ok();
+    widget_ctl::notify_settings_changed();
     Ok(())
 }
 
@@ -1988,6 +1936,7 @@ fn override_is_eligible(store: &AccountStore, id: &str) -> bool {
     if a.is_relay() || a.is_antigravity_oauth() || a.is_banned || a.is_logged_out || a.is_token_invalid
         || store.current.as_deref() == Some(id) || two_pc::reserved(store, id) { return false; }
     let Some(q) = &a.cached_quota else { return false; };
+    if !store.settings.allow_auto_switch_to_free && !cached_quota_is_paid(q) { return false; }
     let now = chrono::Utc::now().timestamp();
     q.is_valid_for_cli && effective_window_left(q.five_hour_left, q.five_hour_reset_at, q.updated_at.timestamp(), now) > 0.0
         && (q.plan_type == "free" || effective_window_left(q.weekly_left, q.weekly_reset_at, q.updated_at.timestamp(), now) > 0.0)
@@ -2234,6 +2183,7 @@ fn switch_to_ready_plus_if_needed(
         // because another Plus account refilled. Only move when the current one
         // is unusable or nearly empty.
         let now_ts = chrono::Utc::now().timestamp();
+        let allow_free = s.settings.allow_auto_switch_to_free;
         let current_usable = current_id
             .as_ref()
             .and_then(|id| s.accounts.get(id))
@@ -2242,6 +2192,9 @@ fn switch_to_ready_plus_if_needed(
                     && !a.is_token_invalid
                     && !a.is_logged_out
                     && a.cached_quota.as_ref().map_or(true, |q| {
+                        if !allow_free && !cached_quota_is_paid(q) {
+                            return false;
+                        }
                         let five = effective_window_left(
                             q.five_hour_left,
                             q.five_hour_reset_at,
@@ -2268,6 +2221,7 @@ fn switch_to_ready_plus_if_needed(
             .filter(|a| {
                 a.cached_quota.as_ref().is_some_and(|q| {
                     q.plan_type.trim().eq_ignore_ascii_case("plus")
+                        && cached_quota_is_paid(q)
                         && q.five_hour_left >= 100.0
                         && q.weekly_left > 0.0
                 })
@@ -2277,12 +2231,33 @@ fn switch_to_ready_plus_if_needed(
         let target = eligible.into_iter()
             .filter(|a| !has_unshared || !two_pc::reserved(&s, &a.id))
             .max_by_key(|a| a.cached_quota.as_ref().map(|q| q.updated_at));
-        let target = match target {
-            Some(a) => a,
-            None => return,
+        let (target_id, target_name) = match target {
+            Some(a) => (a.id.clone(), a.name.clone()),
+            None => {
+                // No Plus account has a full 5h window. If the current account has dropped
+                // off a paid plan, still move to the best paid candidate instead of staying
+                // on an account that cannot run the configured model.
+                let current_lapsed = !allow_free
+                    && current_id
+                        .as_ref()
+                        .and_then(|id| s.accounts.get(id))
+                        .and_then(|a| a.cached_quota.as_ref())
+                        .is_some_and(|q| !cached_quota_is_paid(q));
+                if !current_lapsed {
+                    return;
+                }
+                match score_candidate_accounts(&s).into_iter().next() {
+                    Some((id, name, _)) => {
+                        println!("[PlusWatch] Current account is no longer on a paid plan; moving to {}", name);
+                        (id, name)
+                    }
+                    None => {
+                        eprintln!("[PlusWatch] Current account is no longer on a paid plan and no paid account is available");
+                        return;
+                    }
+                }
+            }
         };
-        let target_id = target.id.clone();
-        let target_name = target.name.clone();
         let from_name = current_id
             .as_ref()
             .and_then(|id| s.accounts.get(id))
@@ -3537,6 +3512,24 @@ fn start_quota_refresh_worker(
     })
 }
 
+/// True when a quota reading belongs to a paid ChatGPT plan. Uses the plan string and the
+/// window shape (free plans get one 30-day window and no weekly window). A free account
+/// cannot run the paid Codex models, so automatic selection skips it unless
+/// `allow_auto_switch_to_free` is on. (25 Nov 2026: a Plus account lapsed to free while it
+/// was the live account and Codex refused gpt-6.1-sol.)
+pub fn quota_is_paid(plan_type: &str, primary_window_seconds: Option<i64>, secondary_window_seconds: Option<i64>) -> bool {
+    let plan = plan_type.trim().to_ascii_lowercase();
+    if plan.is_empty() || plan == "free" || plan == "unknown" {
+        return false;
+    }
+    let monthly_only = primary_window_seconds.is_some_and(|s| s >= 7 * 86_400) && secondary_window_seconds.is_none();
+    !monthly_only
+}
+
+fn cached_quota_is_paid(q: &account::CachedQuota) -> bool {
+    quota_is_paid(&q.plan_type, q.primary_window_seconds, q.secondary_window_seconds)
+}
+
 /// Remaining percentage of a rate-limit window, assuming it refilled if its reset
 /// time passed after the cached reading was taken.
 fn effective_window_left(left: f64, reset_at: Option<i64>, cached_at: i64, now: i64) -> f64 {
@@ -3572,7 +3565,7 @@ pub fn score_candidate_accounts(store: &AccountStore) -> Vec<(String, String, f6
             None => 50.0,
             Some(q) => {
                 let plan = q.plan_type.to_lowercase();
-                let is_free = plan == "free" || plan == "unknown";
+                let is_free = !cached_quota_is_paid(q);
 
                 if is_free && !allow_free {
                     continue;
@@ -3706,8 +3699,16 @@ pub async fn switch_to_next_account_internal(
             }
         };
 
-        let plan = quota.plan_type.to_lowercase();
-        let is_free = plan == "free" || plan == "unknown";
+        let is_free = !quota_is_paid(&quota.plan_type, quota.primary_window_seconds, quota.secondary_window_seconds);
+        let allow_free = state
+            .store
+            .lock()
+            .map(|s| s.settings.allow_auto_switch_to_free)
+            .unwrap_or(false);
+        if is_free && !allow_free {
+            println!("[SmartSwitch] Account {} is not on a paid plan ({}); skipping", target_name, quota.plan_type);
+            continue;
+        }
 
         let has_quota = if is_free {
             quota.five_hour_left > 0
@@ -6716,6 +6717,7 @@ pub fn run() {
             two_pc::start(state.store.clone(), app.handle().clone());
             token_heal::start(state.store.clone(), app.handle().clone());
             claude_priming::start(state.store.clone(), app.handle().clone());
+            claude_renew::start(state.store.clone(), app.handle().clone());
 
             // 启动本地代理（仅在设置开启时）
             let (proxy_enabled, proxy_port, proxy_allow_lan) = state
@@ -6954,6 +6956,11 @@ pub fn run() {
             oauth_server::submit_oauth_callback,
             oauth_server::copy_to_clipboard,
             antigravity::flow::start_antigravity_oauth_login,
+            antigravity::flow::submit_antigravity_oauth_callback,
+            antigravity::flow::cancel_antigravity_oauth_login,
+            antigravity::t3_readonly::finalize_switcher_antigravity_login,
+            antigravity::t3_readonly::remove_switcher_antigravity_account,
+            antigravity::t3_readonly::set_antigravity_account_tag,
             session_import::import_chatgpt_session,
             solo_sync_current,
             finalize_oauth_login,
@@ -6975,6 +6982,8 @@ pub fn run() {
             claude_accounts::get_claude_auth_overrides,
             claude_t3::get_claude_t3_status,
             t3_broker::get_t3_broker_status,
+            t3_broker::get_t3_antigravity_status,
+            t3_broker::get_quota_balance,
             broker_control::get_t3_broker_controls,
             broker_control::t3_broker_action,
             broker_control::set_t3_broker_account_pref,
@@ -6985,11 +6994,13 @@ pub fn run() {
             disable_switcher_routing,
             get_proxy_status,
             toggle_quota_overlay,
-            dock_quota_overlay,
+            widget_ctl::get_widget_mode,
+            widget_ctl::dock_quota_overlay,
+            widget_ctl::resize_quota_overlay,
+            widget_ctl::widget_pointer_state,
             get_next_account_options,
             get_priming_monitor,
             set_next_account_override,
-            resize_quota_overlay,
             kill_codex_processes,
             set_proxy_env,
             get_token_stats,
@@ -7622,5 +7633,55 @@ mod tests {
             drain_quota(now, 0.0, 3600, 50.0, 24 * 3600, 0),
         )]);
         assert!(score_candidate_accounts(&store).is_empty());
+    }
+
+    fn lapsed_free_quota(now: chrono::DateTime<Utc>) -> account::CachedQuota {
+        let mut q = drain_quota(now, 100.0, 29 * 86400, 100.0, 0, 0);
+        q.plan_type = "free".into();
+        q.primary_window_seconds = Some(30 * 86400);
+        q.secondary_window_seconds = None;
+        q.weekly_reset_at = None;
+        q
+    }
+
+    #[test]
+    fn paid_plan_check_uses_plan_and_window_shape() {
+        assert!(quota_is_paid("plus", Some(5 * 3600), Some(7 * 86400)));
+        assert!(quota_is_paid("pro", Some(5 * 3600), None));
+        assert!(!quota_is_paid("free", Some(30 * 86400), None));
+        assert!(!quota_is_paid("unknown", Some(5 * 3600), Some(7 * 86400)));
+        assert!(!quota_is_paid("", None, None));
+        // a plan string that still says plus but a free-style 30-day-only window
+        assert!(!quota_is_paid("plus", Some(30 * 86400), None));
+    }
+
+    #[test]
+    fn free_account_is_never_auto_selected_or_overridden() {
+        let now = Utc::now();
+        let mut store = store_with(vec![
+            ("lapsed", lapsed_free_quota(now)),
+            ("plus", drain_quota(now, 50.0, 3600, 50.0, 5 * 86400, 0)),
+        ]);
+        let c = score_candidate_accounts(&store);
+        assert_eq!(c.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["plus"]);
+        assert!(!override_is_eligible(&store, "lapsed"));
+        store.settings.allow_auto_switch_to_free = true;
+        assert!(override_is_eligible(&store, "lapsed"));
+        assert_eq!(score_candidate_accounts(&store).len(), 2);
+    }
+
+    #[test]
+    fn current_account_that_lapses_to_free_has_a_paid_replacement() {
+        let now = Utc::now();
+        let mut store = store_with(vec![
+            ("plus", drain_quota(now, 40.0, 3600, 60.0, 5 * 86400, 0)),
+        ]);
+        let mut current = test_account("current", "current", "rt");
+        current.id = "current".into();
+        current.cached_quota = Some(lapsed_free_quota(now));
+        store.accounts.insert("current".into(), current);
+        let q = store.accounts["current"].cached_quota.as_ref().unwrap();
+        assert!(!cached_quota_is_paid(q));
+        assert_eq!(score_candidate_accounts(&store).first().map(|x| x.0.as_str()), Some("plus"));
     }
 }

@@ -211,6 +211,10 @@ pub struct WidgetSettings {
     pub opacity: f64,
     pub show_codex: bool,
     pub show_claude: bool,
+    #[serde(default = "default_true")]
+    pub show_antigravity: bool,
+    /// Antigravity Claude/GPT (shared, claude, gpt) quota rows in the widget; Gemini 5h + weekly always show. Off by default.
+    pub show_antigravity_other: bool,
     pub show_fable: bool,
     pub show_resets: bool,
     pub t3_broker_integration: bool,
@@ -224,7 +228,7 @@ pub struct WidgetSettings {
 impl Default for WidgetSettings {
     fn default() -> Self {
         Self { enabled: true, visibility: "t3".into(), always_on_top: true,
-            scale: 1.0, opacity: 0.94, show_codex: true, show_claude: true, show_fable: false, show_resets: true,
+            scale: 1.0, opacity: 0.94, show_codex: true, show_claude: true, show_antigravity: true, show_antigravity_other: false, show_fable: false, show_resets: true,
             t3_broker_integration: false,
             codex_account_mode: "active".into(), claude_account_mode: "active".into(),
             codex_account_count: 1, claude_account_count: 1,
@@ -269,7 +273,7 @@ impl WidgetSettings {
         if self.claude_account_ids.iter().any(|id| !claude_ids.contains(id)) {
             return Err("Unknown Claude widget account".into());
         }
-        if !self.show_codex && !self.show_claude {
+        if !self.show_codex && !self.show_claude && !self.show_antigravity {
             return Err("Enable at least one provider in the widget".into());
         }
         Ok(())

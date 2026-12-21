@@ -36,6 +36,13 @@ fn path(id: &str) -> Result<PathBuf, String> {
 }
 fn read(path: &Path) -> Result<State, String> {
     match std::fs::read(path) {
+        // An unclean Windows shutdown can leave the renamed file at its size but full of NUL bytes (seen 16 Dec 2026:
+        // 8 of 9 files, priming paused for 5 days). Nothing readable was ever on disk, so recover instead of pausing
+        // forever, and count it as an attempt at the file's modified time so the 5-hour no-retry rule still holds.
+        Ok(bytes) if bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace()) => {
+            let at = std::fs::metadata(path).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+            Ok(State { status: "recovered".into(), last_attempt_at: at.or_else(|| Some(chrono::Utc::now().to_rfc3339())), ..Default::default() })
+        }
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "Cannot read Claude priming state; automatic requests are paused".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
         Err(_) => Err("Cannot read Claude priming state; automatic requests are paused".into()),
@@ -56,8 +63,14 @@ fn save(path: &Path, state: &State) -> Result<(), String> {
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        std::fs::write(&tmp, serde_json::to_vec(state).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        // Flush the data before the rename: without it a power loss can keep the rename but not the bytes.
+        { use std::io::Write;
+          let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+          file.write_all(&serde_json::to_vec(state).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+          file.sync_all().map_err(|e| e.to_string())?; }
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+        #[cfg(unix)] { if let Ok(dir) = std::fs::File::open(parent) { let _ = dir.sync_all(); } }
+        Ok(())
     })();
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }
     result
@@ -177,8 +190,17 @@ async fn read_token(root: &Path) -> Result<String, String> {
     let auth: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| "Cannot read Claude login")?;
     auth.pointer("/claudeAiOauth/accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from).ok_or("No Claude OAuth login".into())
 }
+/// The official CLI: ~/.local/bin/claude (claude.exe on Windows), else whatever `claude` is on PATH.
+/// On Windows also the WinGet link (`winget install Anthropic.ClaudeCode`).
+pub(crate) fn claude_binary(home: &Path) -> PathBuf {
+    let local = home.join(".local/bin").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+    let winget = home.join("AppData/Local/Microsoft/WinGet/Links/claude.exe");
+    if local.is_file() { local } else if cfg!(windows) && winget.is_file() { winget } else { PathBuf::from("claude") }
+}
 fn prime_command(binary: &Path, root: &Path, token: &str, cwd: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(binary);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.current_dir(cwd).kill_on_drop(true).args(["--print", "--model", "haiku", "--effort", "low", "--max-turns", "1", "--output-format", "json", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--settings", "{\"disableAllHooks\":true}", "--disable-slash-commands", "--system-prompt", "Reply exactly OK.", "Reply exactly OK."])
         .env("CLAUDE_CONFIG_DIR", root).env("CLAUDE_CODE_OAUTH_TOKEN", token).env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDECODE"] { command.env_remove(key); }
@@ -188,8 +210,7 @@ async fn send(root: &Path, token: &str, id: &str) -> Result<(), String> {
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
     let cwd = home.join(".codex-switcher/claude-prime-work").join(id);
     tokio::fs::create_dir_all(&cwd).await.map_err(|e| e.to_string())?;
-    let local = home.join(".local/bin/claude");
-    let binary = if local.is_file() { local } else { PathBuf::from("claude") };
+    let binary = claude_binary(&home);
     let output = tokio::time::timeout(std::time::Duration::from_secs(90), prime_command(&binary, root, token, &cwd).output()).await
         .map_err(|_| "Claude priming timed out; outcome uncertain")?.map_err(|_| "Could not start Claude CLI")?;
     let body: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| "Claude CLI returned no valid completion result")?;
@@ -244,6 +265,18 @@ mod tests {
         assert!(!prime_if_due(&p2, &mut second, &u, now, || async { panic!("duplicate request") }).await.unwrap());
         assert_eq!(read(&p2).unwrap().last_error.as_deref(), Some("uncertain"));
         std::fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn zeroed_state_from_an_unclean_shutdown_recovers_as_an_attempt_at_its_mtime() {
+        let path = std::env::temp_dir().join(format!("claude-prime-nul-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, vec![0u8; 314]).unwrap();
+        let state = read(&path).unwrap();
+        assert_eq!(state.status, "recovered");
+        let at = chrono::DateTime::parse_from_rfc3339(state.last_attempt_at.as_deref().unwrap()).unwrap().timestamp();
+        assert!(!due(&usage(), &state, at + 3600), "no prime within 5 h of the damage");
+        assert!(due(&usage(), &state, at + 5 * 3600));
+        std::fs::write(&path, "").unwrap(); assert_eq!(read(&path).unwrap().status, "recovered");
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn corrupt_reservation_state_pauses_instead_of_forgetting_attempts() {

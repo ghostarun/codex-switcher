@@ -160,9 +160,180 @@ fn add_in(home: &Path) -> Result<ClaudeAccount, String> {
         !taken.contains(&id) && std::fs::symlink_metadata(root.join(&id)).is_err()
     }).ok_or("No free Claude account number")?;
     let id = format!("{EXTRA_PREFIX}{n}");
-    std::fs::create_dir(root.join(&id)).map_err(|_| "Cannot create Claude account folder")?;
-    prepare_login_dir(&root.join(&id))?;
+    let slot_dir = root.join(&id);
+    std::fs::create_dir(&slot_dir).map_err(|_| "Cannot create Claude account folder")?;
+    prepare_login_dir(&slot_dir)?;
+    if let Err(e) = crate::skills::provision_claude_slot_skills_in(home, &slot_dir) {
+        eprintln!("[ClaudeAccounts] Non-fatal skill provisioning error for {id}: {e}");
+    }
+    if let Err(e) = seed_claude_settings_in(home, &slot_dir) {
+        eprintln!("[ClaudeAccounts] Non-fatal settings seeding error for {id}: {e}");
+    }
     account_for(home, &id)
+}
+
+const SHARED_SETTINGS_KEYS: [&str; 5] = [
+    "advisorModel",
+    "hooks",
+    "disableClaudeAiConnectors",
+    "skillOverrides",
+    "permissions",
+];
+
+/// Reads the allowlisted shared policy keys from the first configured Claude slot's settings.json
+/// (or `~/.codex-switcher/claude-settings-template.json` if present). Never reads credentials or `env`.
+fn load_shared_settings_template(home: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let mut candidates = vec![home.join(".codex-switcher/claude-settings-template.json")];
+    for id in ids_in(home) {
+        if id != "default" {
+            candidates.push(slots_root(home).join(&id).join("settings.json"));
+        }
+    }
+    candidates.push(home.join(".claude/settings.json"));
+
+    for path in candidates {
+        let Ok(raw) = std::fs::read(&path) else { continue };
+        let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice(&raw) else { continue };
+        if !obj.get("hooks").is_some_and(|v| v.is_object() && !v.as_object().unwrap().is_empty()) {
+            continue;
+        }
+        let mut template = serde_json::Map::new();
+        for key in SHARED_SETTINGS_KEYS {
+            if let Some(val) = obj.get(key) {
+                template.insert(key.to_string(), val.clone());
+            }
+        }
+        if !template.is_empty() {
+            return Some(template);
+        }
+    }
+    None
+}
+
+fn hook_commands(rule: &serde_json::Value) -> Vec<String> {
+    rule.get("hooks")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|h| h.get("command").and_then(|c| c.as_str()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Non-destructively merges allowlisted shared settings into `existing`. Preserves all existing keys.
+pub fn merge_shared_claude_settings(
+    existing: &mut serde_json::Map<String, serde_json::Value>,
+    template: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let mut changed = false;
+    for scalar in ["advisorModel", "disableClaudeAiConnectors"] {
+        if !existing.contains_key(scalar) {
+            if let Some(val) = template.get(scalar) {
+                existing.insert(scalar.to_string(), val.clone());
+                changed = true;
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(tpl_ov)) = template.get("skillOverrides") {
+        let entry = existing
+            .entry("skillOverrides")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(dst_ov) = entry.as_object_mut() {
+            for (k, v) in tpl_ov {
+                if !dst_ov.contains_key(k) {
+                    dst_ov.insert(k.clone(), v.clone());
+                    changed = true;
+                }
+            }
+        }
+    }
+    if let Some(tpl_deny) = template.get("permissions").and_then(|p| p.get("deny")).and_then(|v| v.as_array()) {
+        let perms = existing
+            .entry("permissions")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(perms_obj) = perms.as_object_mut() {
+            let deny = perms_obj
+                .entry("deny")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let Some(dst_deny) = deny.as_array_mut() {
+                for item in tpl_deny {
+                    if !dst_deny.contains(item) {
+                        dst_deny.push(item.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(serde_json::Value::Object(tpl_hooks)) = template.get("hooks") {
+        let hooks = existing
+            .entry("hooks")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(dst_hooks) = hooks.as_object_mut() {
+            for (event, rules_val) in tpl_hooks {
+                let Some(tpl_rules) = rules_val.as_array() else { continue };
+                let event_arr = dst_hooks
+                    .entry(event.clone())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let Some(dst_rules) = event_arr.as_array_mut() {
+                    for rule in tpl_rules {
+                        let cmds = hook_commands(rule);
+                        let present = dst_rules.iter().any(|r| {
+                            if !cmds.is_empty() {
+                                hook_commands(r) == cmds
+                            } else {
+                                r == rule
+                            }
+                        });
+                        if !present {
+                            dst_rules.push(rule.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Seeds or merges shared Claude settings.json hooks & defaults into `slot_dir` atomically.
+pub fn seed_claude_settings_in(home: &Path, slot_dir: &Path) -> Result<bool, String> {
+    let Some(template) = load_shared_settings_template(home) else {
+        return Ok(false);
+    };
+    let path = slot_dir.join("settings.json");
+    let mut obj = match std::fs::read(&path) {
+        Ok(raw) => match serde_json::from_slice::<serde_json::Value>(&raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => return Ok(false),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(_) => return Err("Cannot read Claude settings.json".into()),
+    };
+    if !merge_shared_claude_settings(&mut obj, &template) {
+        return Ok(false);
+    }
+    let bytes = serde_json::to_vec_pretty(&serde_json::Value::Object(obj))
+        .map_err(|_| "Cannot encode Claude settings.json")?;
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    use std::io::Write;
+    let res = (|| {
+        let mut f = opts.open(&tmp).map_err(|_| "Cannot write Claude settings.json")?;
+        f.write_all(&bytes).map_err(|_| "Cannot write Claude settings.json")?;
+        std::fs::rename(&tmp, &path).map_err(|_| "Cannot replace Claude settings.json")
+    })();
+    if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+    res?;
+    Ok(true)
 }
 
 /// Parks an added slot: its folder (login included) is renamed to a hidden
@@ -174,6 +345,11 @@ fn remove_in(home: &Path, id: &str, stamp: &str) -> Result<PathBuf, String> {
     let parked = root.join(format!(".removed-{id}-{stamp}"));
     std::fs::rename(root.join(id), &parked).map_err(|_| "Cannot remove Claude account folder")?;
     Ok(parked)
+}
+
+#[cfg(test)]
+pub(crate) fn add_in_for_test(home: &Path) -> Result<ClaudeAccount, String> {
+    add_in(home)
 }
 
 #[tauri::command]

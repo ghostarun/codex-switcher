@@ -384,3 +384,62 @@ export function ClaudeTagEditor({ account, onClose, onSaved }: { account: { id: 
         </div>
     );
 }
+
+/** Short tag + colour for one Antigravity account (T3 or Switcher-added), shown on its card and in the widget. */
+export function AntigravityTagEditor({ account, onClose, onSaved }: {
+    account: { instanceId: string; label: string; tag?: string | null; color?: string | null };
+    onClose: () => void;
+    onSaved: () => Promise<unknown>;
+}) {
+    const [tag, setTag] = useState(account.tag ?? '');
+    const [color, setColor] = useState(account.color ?? '#06b6d4');
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const save = async () => {
+        if (saving) return;
+        setSaving(true);
+        setError(null);
+        try {
+            await invoke('set_antigravity_account_tag', { instanceId: account.instanceId, tag: tag.trim(), color });
+            await onSaved();
+            onClose();
+        } catch (err) {
+            setError(String(err));
+        } finally {
+            setSaving(false);
+        }
+    };
+    return (
+        <div className="modal-overlay" onClick={() => !saving && onClose()}>
+            <div className="modal-content account-expiry-modal" role="dialog" aria-modal="true" aria-label="Antigravity tag and colour" onClick={e => e.stopPropagation()}>
+                <div className="account-expiry-modal-header">
+                    <div>
+                        <h2>Tag &amp; colour</h2>
+                        <p>Antigravity · {account.label}</p>
+                    </div>
+                    <button className="close-btn" onClick={onClose} disabled={saving} aria-label="Close">×</button>
+                </div>
+                <div className="account-expiry-modal-body">
+                    <label htmlFor="ag-tag">Tag (1–3 letters or digits)</label>
+                    <input id="ag-tag" maxLength={3} placeholder="e.g. A3" value={tag} disabled={saving}
+                        onChange={e => setTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+                    <label>Colour</label>
+                    <div className="claude-tag-swatches" role="radiogroup" aria-label="Tag colour">
+                        {TAG_COLOURS.map(c => <button key={c} type="button" role="radio" aria-checked={color === c} aria-label={c} title={c}
+                            className={`claude-tag-swatch${color === c ? ' on' : ''}`} style={{ background: c }} onClick={() => setColor(c)} disabled={saving} />)}
+                        <input type="color" aria-label="Custom colour" value={color} onChange={e => setColor(e.target.value)} disabled={saving} />
+                    </div>
+                    <p className="account-expiry-help">Preview: <span className="claude-tag-preview" style={{ background: color }}>{tag || '—'}</span> Leave the tag empty to reset to default.</p>
+                    {error && <p className="account-expiry-error">{error}</p>}
+                </div>
+                <div className="account-expiry-modal-actions">
+                    <span />
+                    <div className="account-expiry-modal-actions-right">
+                        <button className="secondary-btn" onClick={onClose} disabled={saving}>Cancel</button>
+                        <button className="primary-btn" onClick={() => void save()} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}

@@ -27,7 +27,7 @@ pub async fn fetch_subscription_tier(
     Ok(parse_subscription_tier(&body))
 }
 
-fn parse_subscription_tier(body: &Value) -> &'static str {
+pub(super) fn parse_subscription_tier(body: &Value) -> &'static str {
     let paid = body
         .get("paidTier")
         .filter(|tier| !tier.is_null())

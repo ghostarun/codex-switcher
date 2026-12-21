@@ -8,7 +8,18 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(not(windows))]
 const UNIT: &str = "t3-account-broker.service";
+#[cfg(windows)]
+const TASK_NAME: &str = "T3AccountBroker";
+
+#[cfg(windows)]
+fn hidden_cmd(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(0x08000000);
+    cmd
+}
 
 fn home() -> Result<PathBuf, String> { dirs::home_dir().ok_or_else(|| "Home directory unavailable".to_string()) }
 fn config_file(home: &Path) -> PathBuf { home.join(".config/t3-account-broker/config.json") }
@@ -21,6 +32,7 @@ pub struct Controls {
     service_active: bool,
     /// config.json `automatic` (missing means true, as in the broker).
     automatic: bool,
+    priority: Vec<String>,
     reserve: Vec<String>,
     skip: Vec<String>,
     /// The broker's recovery page is configured (actionPort) and its token exists.
@@ -28,7 +40,11 @@ pub struct Controls {
 }
 
 #[derive(Deserialize, Serialize, Default)]
-struct Prefs { #[serde(default)] reserve: Vec<String>, #[serde(default)] skip: Vec<String> }
+struct Prefs {
+    #[serde(default)] priority: Vec<String>,
+    #[serde(default)] reserve: Vec<String>,
+    #[serde(default)] skip: Vec<String>,
+}
 
 fn read_json(file: &Path) -> Option<serde_json::Value> {
     std::fs::read(file).ok().and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -43,13 +59,45 @@ fn valid_instance_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
 }
 
+#[cfg(not(windows))]
 fn service_active() -> bool {
     Command::new("systemctl").args(["--user", "is-active", "--quiet", UNIT]).status().map(|s| s.success()).unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn service_active() -> bool {
+    hidden_cmd("schtasks")
+        .args(["/Query", "/TN", TASK_NAME, "/FO", "CSV", "/NH"])
+        .output()
+        .map(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains(",\"running\""))
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
 fn systemctl(verb: &str) -> Result<(), String> {
     let out = Command::new("systemctl").args(["--user", verb, UNIT]).output().map_err(|e| format!("systemctl: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(format!("systemctl --user {verb} failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+}
+
+#[cfg(windows)]
+fn systemctl(verb: &str) -> Result<(), String> {
+    match verb {
+        "start" => {
+            let out = hidden_cmd("schtasks").args(["/Run", "/TN", TASK_NAME]).output().map_err(|e| format!("schtasks: {e}"))?;
+            if out.status.success() { Ok(()) } else { Err(format!("schtasks /Run failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+        }
+        "stop" => {
+            let out = hidden_cmd("schtasks").args(["/End", "/TN", TASK_NAME]).output().map_err(|e| format!("schtasks: {e}"))?;
+            if out.status.success() { Ok(()) } else { Err(format!("schtasks /End failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+        }
+        "restart" => {
+            let _ = hidden_cmd("schtasks").args(["/End", "/TN", TASK_NAME]).output();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let out = hidden_cmd("schtasks").args(["/Run", "/TN", TASK_NAME]).output().map_err(|e| format!("schtasks: {e}"))?;
+            if out.status.success() { Ok(()) } else { Err(format!("schtasks /Run failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+        }
+        _ => Err(format!("Unknown broker action: {verb}")),
+    }
 }
 
 /// Write next to the target, fsync, rename; mode 0600 like the broker's own files.
@@ -98,6 +146,7 @@ pub fn get_t3_broker_controls() -> Result<Controls, String> {
     Ok(Controls {
         service_active: service_active(),
         automatic,
+        priority: prefs.priority,
         reserve: prefs.reserve,
         skip: prefs.skip,
         action_page: port.is_some() && state_dir(&home).join("action-token").exists(),
@@ -121,16 +170,22 @@ pub async fn t3_broker_action(action: String) -> Result<(), String> {
     }).await.map_err(|e| e.to_string())?
 }
 
-/// pref: normal | reserve | skip
+/// pref: priority | normal | reserve | skip
 #[tauri::command]
 pub fn set_t3_broker_account_pref(instance_id: String, pref: String) -> Result<(), String> {
     if !valid_instance_id(&instance_id) { return Err("Invalid T3 instance id".into()); }
-    if !["normal", "reserve", "skip"].contains(&pref.as_str()) { return Err(format!("Unknown preference: {pref}")); }
+    if !["priority", "normal", "reserve", "skip"].contains(&pref.as_str()) { return Err(format!("Unknown preference: {pref}")); }
     let home = home()?;
     let mut prefs = read_prefs(&home);
+    prefs.priority.retain(|i| i != &instance_id && valid_instance_id(i));
     prefs.reserve.retain(|i| i != &instance_id && valid_instance_id(i));
     prefs.skip.retain(|i| i != &instance_id && valid_instance_id(i));
-    match pref.as_str() { "reserve" => prefs.reserve.push(instance_id), "skip" => prefs.skip.push(instance_id), _ => {} }
+    match pref.as_str() {
+        "priority" => prefs.priority.push(instance_id),
+        "reserve" => prefs.reserve.push(instance_id),
+        "skip" => prefs.skip.push(instance_id),
+        _ => {}
+    }
     let mut out = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
     out.push(b'\n');
     atomic_write(&prefs_file(&home), &out)
@@ -145,7 +200,15 @@ pub fn open_t3_broker_action_page() -> Result<(), String> {
     let token = std::fs::read_to_string(state_dir(&home).join("action-token")).map_err(|_| "Broker recovery page token missing; is the broker running?".to_string())?;
     let token = token.trim();
     if token.len() < 32 || !token.chars().all(|c| c.is_ascii_hexdigit()) { return Err("Broker recovery page token looks wrong".into()); }
-    Command::new("xdg-open").arg(format!("http://127.0.0.1:{port}/?token={token}")).spawn().map_err(|e| format!("Could not open the browser: {e}"))?;
+    let url = format!("http://127.0.0.1:{port}/?token={token}");
+    #[cfg(windows)]
+    {
+        hidden_cmd("cmd").args(["/C", "start", "", &url]).spawn().map_err(|e| format!("Could not open the browser: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open").arg(&url).spawn().map_err(|e| format!("Could not open the browser: {e}"))?;
+    }
     Ok(())
 }
 
@@ -176,5 +239,16 @@ mod tests {
         assert!(set_automatic(&dir, true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn priority_pref_round_trips_and_stays_exclusive() {
+        let mut prefs: Prefs = serde_json::from_str(r#"{"priority":["a1"],"reserve":["a2"]}"#).unwrap();
+        assert_eq!(prefs.priority, vec!["a1"]);
+        assert_eq!(prefs.reserve, vec!["a2"]);
+        assert!(prefs.skip.is_empty());
+        prefs.priority.retain(|i| i != "a1");
+        prefs.reserve.push("a1".into());
+        assert!(prefs.priority.is_empty());
+        assert_eq!(prefs.reserve, vec!["a2", "a1"]);
     }
 }

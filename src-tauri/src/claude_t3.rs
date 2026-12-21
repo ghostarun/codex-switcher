@@ -20,8 +20,7 @@ pub fn get_claude_t3_status() -> Status {
     let Some(report) = std::fs::read(home.join(".codex-switcher/t3-claude-status.json")).ok()
         .and_then(|raw| serde_json::from_slice::<Report>(&raw).ok()) else { return disconnected() };
     if !fresh(&report, chrono::Utc::now()) { return disconnected() }
-    #[cfg(unix)]
-    if unsafe { libc::kill(report.pid as i32, 0) } != 0 { return disconnected() }
+    if !crate::t3_broker::broker_alive(report.pid) { return disconnected() }
     let profiles = report.profiles.into_iter().filter(|p| {
         let expected = crate::claude_accounts::config_dir(&p.id).ok().and_then(|p| p.canonicalize().ok());
         let reported = std::fs::canonicalize(&p.config_dir).ok();

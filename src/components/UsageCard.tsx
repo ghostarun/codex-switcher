@@ -61,6 +61,15 @@ export function UsageCard({ usage, loading, error, onRefresh }: UsageCardProps) 
 
     return (
         <div className="usage-meters">
+            {(isFree || (usage.plan_type || '').toLowerCase() === 'unknown') && (
+                <div
+                    className="usage-plan-warning"
+                    style={{ color: '#f59e0b', fontSize: '0.85em', marginBottom: 4 }}
+                    title="Free or unknown plans cannot run the paid Codex models (for example gpt-6.1-sol). Automatic switching skips this account unless 'allow switching to free accounts' is on."
+                >
+                    Not on a paid plan: paid Codex models unavailable, skipped by auto-switch
+                </div>
+            )}
             {/* 5h quota / free limit */}
             <div className="usage-row">
                 <span className="usage-label">{isFree ? 'Limit' : '5h Quota'}</span>

@@ -14,7 +14,7 @@ pub const STREAM_URL: &str =
     "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
 pub const GOOGLE_API_CLIENT: &str = "gl-node/22.21.1";
 
-const FALLBACK_VERSION: &str = "2.9.1";
+const FALLBACK_VERSION: &str = "2.40.0";
 const VERSION_MANIFEST_URL: &str =
     "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-arm64-mac.yml";
 const VERSION_TTL: Duration = Duration::from_secs(6 * 60 * 60);

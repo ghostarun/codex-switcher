@@ -214,7 +214,12 @@ pub async fn usage_for_root(force: bool, root: &Path) -> Result<Usage, String> {
         .as_i64()
         .is_some_and(|ms| ms <= chrono::Utc::now().timestamp_millis())
     {
-        return Err("Claude login expired. Click Sign in / Re-login to renew it.".into());
+        // An expired access token with a live refresh token is not a dead login: claude_renew renews it within minutes.
+        return Err(if crate::claude_renew::renewable(root) {
+            "Claude access token expired; the Switcher renews it automatically within 10 minutes. Showing last known.".into()
+        } else {
+            "Claude login expired. Click Sign in / Re-login to renew it.".into()
+        });
     }
     // Cache successes and failures; serialize requests to avoid duplicate mounts/polling.
     static CACHE: OnceLock<tokio::sync::Mutex<HashMap<PathBuf, Cache>>> = OnceLock::new();

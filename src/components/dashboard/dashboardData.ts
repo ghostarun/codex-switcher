@@ -42,6 +42,48 @@ export type BrokerAccount = { instanceId?: string; switcherId: string; activeTur
 export type BrokerRecent = { at: string; kind: 'moved' | 'resumed' | 'scheduled'; title: string; from: string | null; to: string | null };
 export type BrokerUpcoming = { kind: 'scheduled_resume' | 'needs_click' | 'pending'; title: string; account: string | null; at: string | null };
 export type T3Broker = { available: true; connected: boolean; generatedAt: string; accounts: BrokerAccount[]; state?: string; brokerPid?: number; versionVerified?: boolean; recent?: BrokerRecent[]; upcoming?: BrokerUpcoming[] } | { available: false; reason: string };
+export type AntigravityWindow = {
+  id: string;
+  kind: 'session' | 'weekly' | 'other';
+  group: 'gemini' | 'gemini-argon' | 'gemini-carbon' | 'shared' | 'claude' | 'gpt';
+  scope: 'group' | 'models' | 'unknown';
+  modelIds: string[];
+  left: number | null;
+  resetAt: number | null;
+  awaitingRefresh: boolean;
+  lastKnownLeft?: number | null;
+  lastKnownResetAt?: number | null;
+};
+export type AntigravityAccount = {
+  instanceId: string;
+  label: string;
+  enabled: boolean;
+  auth: 'authenticated' | 'unauthenticated' | 'unknown';
+  at: number | null;
+  state: 'unknown' | 'available' | 'held' | 'limited';
+  reason: 'unverified_broker' | 'disabled' | 'auth_unknown' | 'usage_unavailable' | 'stale_sample' | 'awaiting_refresh' | 'applicability_unknown' | 'token_expired' | null;
+  checkAfter: number | null;
+  windows: AntigravityWindow[];
+  tag?: string | null;
+  color?: string | null;
+  email?: string | null;
+  managed?: boolean | null;
+};
+export type T3Antigravity = { status: 'available'; generatedAt: string; accounts: AntigravityAccount[] }
+  | { status: 'unavailable'; reason: string };
+// Cross-project quota balance (A7 + Claude, earliest reset first), from `t3-broker balance --write` (get_quota_balance).
+export type BalanceRow = { tag: string; switcherId: string; instanceId: string | null; weeklyLeft: number | null; weeklyResetAt: string | null;
+  sessionLeft: number | null; activeTurns: number | null; cap: number; eligible: boolean; reserved: boolean; reasons: string[] };
+export type BalanceDecision = { family: 'claude' | 'antigravity' | 'none'; instanceId: string | null; tag: string | null; model: string | null;
+  reason: string | null; warning: string | null; deferUntil: string | null };
+export type BalancePlan = {
+  version: 1; generatedAt: string;
+  claude: { rows: BalanceRow[]; edf: string[]; reserve: string[]; totalLeftPercent: number | null; wasteAtRiskPercent: number | null; statusFresh: boolean };
+  antigravity: { instanceId: string; state: string; weeklyLeft: number | null; weeklyResetAt: string | null; sessionLeft: number | null;
+    avgBurnPerH: number | null; needRatePerH: number | null; paceRatio: number | null; exhaustInH: number | null; reasons: string[] };
+  decisions: Record<string, BalanceDecision>; pins: { title: string }[];
+};
+export type QuotaBalance = { status: 'available'; plan: BalancePlan } | { status: 'unavailable'; reason: string };
 export type ClaudeAccount = { id: string; label: string; config_dir: string; tag?: string | null; color?: string | null };
 
 export const useNextPreview = () => usePoll<NextPreview>('get_next_account_options', 10_000, 'accounts-updated');
@@ -49,6 +91,8 @@ export const useTwoPc = () => usePoll<TwoPcStatus>('get_two_pc_status', 5_000);
 export const usePriming = () => usePoll<PrimingData>('get_priming_monitor', 10_000);
 export const useT3Status = () => usePoll<T3Status>('get_claude_t3_status', 10_000);
 export const useT3Broker = () => usePoll<T3Broker>('get_t3_broker_status', 10_000);
+export const useT3Antigravity = () => usePoll<T3Antigravity>('get_t3_antigravity_status', 10_000, 'antigravity-accounts-updated');
+export const useQuotaBalance = () => usePoll<QuotaBalance>('get_quota_balance', 30_000);
 
 // ---- Claude usage for every slot, lifted so cards, glance strip and handoff tab share it ----
 export type ClaudeSlot = {
@@ -126,8 +170,14 @@ export function useClaudeSlots() {
       accounts.forEach(a => void refreshOne(a.id));
     }).catch(e => { if (active) setListError(String(e)); });
     const timer = setInterval(() => slotsRef.current.forEach(s => void refreshOne(s.account.id)), 300_000);
-    return () => { active = false; clearInterval(timer); };
-  }, [refreshOne]);
+    const unlisten = listen<{ accountId?: string }>('claude-accounts-updated', (event) => {
+      void reload().then(() => {
+        const id = event.payload?.accountId;
+        if (id) void refreshOne(id, true);
+      });
+    });
+    return () => { active = false; clearInterval(timer); void unlisten.then(f => f()); };
+  }, [refreshOne, reload]);
 
   const refreshAll = () => slotsRef.current.forEach(s => void refreshOne(s.account.id, true));
   /** Creates the next `account-N` folder. Returns the new account so its folder can be put into T3. */

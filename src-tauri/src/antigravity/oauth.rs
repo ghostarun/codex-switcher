@@ -28,7 +28,39 @@ pub struct OAuthClientConfig {
 }
 
 impl OAuthClientConfig {
+    /// Environment (runtime, then build-time) first; if either half is still
+    /// missing, `~/.codex-switcher/antigravity-oauth-client.json`
+    /// (`{"client_id": "...", "client_secret": "..."}`), so a GUI-launched app
+    /// needs no environment variables. The file stays outside the repo.
     pub fn from_environment() -> Self {
+        let mut config = Self::from_env_only();
+        if config.client_id.trim().is_empty() || config.client_secret.trim().is_empty() {
+            if let Some(from_file) = Self::from_file() {
+                config = from_file;
+            }
+        }
+        config
+    }
+
+    fn from_file() -> Option<Self> {
+        let path = dirs::home_dir()?
+            .join(".codex-switcher")
+            .join("antigravity-oauth-client.json");
+        let value: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let field = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_str)
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+        };
+        Some(Self {
+            client_id: field("client_id")?,
+            client_secret: field("client_secret")?,
+        })
+    }
+
+    fn from_env_only() -> Self {
         Self {
             client_id: std::env::var("CODEX_SWITCHER_ANTIGRAVITY_CLIENT_ID")
                 .ok()
@@ -100,7 +132,7 @@ pub fn build_authorize_url(
     url.query_pairs_mut()
         .append_pair("access_type", "offline")
         .append_pair("client_id", &config.client_id)
-        .append_pair("prompt", "consent")
+        .append_pair("prompt", "select_account consent")
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("response_type", "code")
         .append_pair("scope", &SCOPES.join(" "))
@@ -266,7 +298,7 @@ async fn onboard_user(
     Err("Antigravity onboarding did not return a project_id".to_string())
 }
 
-fn extract_project_id(value: &Value) -> Option<String> {
+pub(super) fn extract_project_id(value: &Value) -> Option<String> {
     for key in ["cloudaicompanionProject", "projectId", "project"] {
         match value.get(key) {
             Some(Value::String(id)) if !id.trim().is_empty() => return Some(id.trim().to_string()),
@@ -325,7 +357,7 @@ mod tests {
             query.get("access_type").map(String::as_str),
             Some("offline")
         );
-        assert_eq!(query.get("prompt").map(String::as_str), Some("consent"));
+        assert_eq!(query.get("prompt").map(String::as_str), Some("select_account consent"));
         assert!(query.get("scope").unwrap().contains("cloud-platform"));
     }
 

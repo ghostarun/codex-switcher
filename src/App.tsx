@@ -5,7 +5,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { listen } from '@tauri-apps/api/event';
 import { effectiveKind, useAccounts } from './hooks/useAccounts';
 import { useUsage } from './hooks/useUsage';
-import { AddAccountModal } from './components/AddAccountModal';
+import { AddAccountModal, type AddAccountProvider } from './components/AddAccountModal';
 import { AddRelayModal } from './components/AddRelayModal';
 import { Settings } from './components/Settings';
 import { Proxy } from './components/Proxy';
@@ -54,6 +54,8 @@ function App() {
   // The old table view is gone: every action it had now lives on the cards.
   useEffect(() => { try { localStorage.removeItem('accountsView'); } catch { /* storage unavailable */ } }, []);
   const [reloginAccount, setReloginAccount] = useState<{ id: string; name: string } | null>(null);
+  const [reloginAntigravity, setReloginAntigravity] = useState<{ instanceId: string; label: string } | null>(null);
+  const [addModalProvider, setAddModalProvider] = useState<AddAccountProvider>('codex');
   const [showAddModal, setShowAddModal] = useState(false);
   const [showRelayModal, setShowRelayModal] = useState(false);
   const [schedulerError, setSchedulerError] = useState<string | null>(null);
@@ -360,7 +362,15 @@ function App() {
         </nav>
 
         <div className="header-actions">
-          <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              setReloginAccount(null);
+              setReloginAntigravity(null);
+              setAddModalProvider('codex');
+              setShowAddModal(true);
+            }}
+          >
             + Add Account
           </button>
 
@@ -389,7 +399,9 @@ function App() {
             settings={settings}
             onSwitch={handleSwitch}
             onRefreshComplete={refresh}
-            onRelogin={(account) => { setReloginAccount({ id: account.id, name: account.name }); setShowAddModal(true); }}
+            onRelogin={(account) => { setReloginAntigravity(null); setReloginAccount({ id: account.id, name: account.name }); setShowAddModal(true); }}
+            onAddProvider={(provider) => { setReloginAccount(null); setReloginAntigravity(null); setAddModalProvider(provider); setShowAddModal(true); }}
+            onReloginAntigravity={(account) => { setReloginAccount(null); setReloginAntigravity(account); setShowAddModal(true); }}
             onDelete={deleteAccount}
             onUpdateAccount={updateAccount}
           />
@@ -410,8 +422,10 @@ function App() {
 
       <AddAccountModal
         isOpen={showAddModal}
+        initialProvider={addModalProvider}
         reloginAccount={reloginAccount}
-        onClose={() => { setShowAddModal(false); setReloginAccount(null); }}
+        reloginAntigravity={reloginAntigravity}
+        onClose={() => { setShowAddModal(false); setReloginAccount(null); setReloginAntigravity(null); }}
         onAdd={importCurrent}
         onSuccess={refresh}
       />

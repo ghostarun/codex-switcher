@@ -32,15 +32,39 @@ impl Default for SkillApps {
     fn default() -> Self {
         Self {
             codex: true,
-            claude: false,
-            gemini: false,
+            claude: true,
+            gemini: true,
             opencode: false,
             zcode: false,
             grok: false,
             kimi: false,
-            antigravity: false,
+            antigravity: true,
         }
     }
+}
+
+/// Align legacy default-only skills.json rows (codex=true, all others=false) to T3-wide defaults
+/// (codex, claude, gemini, antigravity = true) without clobbering explicitly customized/disabled rows.
+pub fn reconcile_t3_wide_apps(data: &mut SkillData) -> usize {
+    let mut updated = 0;
+    for skill in &mut data.skills {
+        let a = &mut skill.apps;
+        let legacy_codex_only = a.codex
+            && !a.claude
+            && !a.gemini
+            && !a.antigravity
+            && !a.opencode
+            && !a.zcode
+            && !a.grok
+            && !a.kimi;
+        if legacy_codex_only {
+            a.claude = true;
+            a.gemini = true;
+            a.antigravity = true;
+            updated += 1;
+        }
+    }
+    updated
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,7 +235,200 @@ pub fn init_ssot() -> Result<(), String> {
         link_app_to_ssot(app)?;
     }
 
+    if let Some(home) = dirs::home_dir() {
+        let _ = sync_all_claude_slots_in(&home);
+        let _ = sync_antigravity_profiles_in(&home);
+    }
+
     Ok(())
+}
+
+/// Shared non-hidden skill directories inside `<home>/.codex-switcher/skills/`.
+fn shared_skill_names_in(ssot: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(ssot)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let ft = entry.file_type().ok()?;
+            if !ft.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_str()?.to_string();
+            if name.starts_with('.') {
+                return None;
+            }
+            Some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Idempotently symlink every shared skill from `<home>/.codex-switcher/skills/` into `<slot_dir>/skills/`.
+/// Preserves existing entries (`synced/`, `.trash/`, account-specific skills) and leaves a whole-dir
+/// symlink to SSOT untouched.
+pub fn provision_claude_slot_skills_in(
+    home: &std::path::Path,
+    slot_dir: &std::path::Path,
+) -> Result<usize, String> {
+    let ssot = home.join(".codex-switcher").join("skills");
+    if !ssot.is_dir() {
+        return Ok(0);
+    }
+    let skills_dir = slot_dir.join("skills");
+    if skills_dir.is_symlink() {
+        if std::fs::read_link(&skills_dir).is_ok_and(|t| t == ssot) {
+            return Ok(0);
+        }
+    }
+    std::fs::create_dir_all(&skills_dir)
+        .map_err(|e| format!("Failed to create Claude slot skills dir: {}", e))?;
+
+    let mut linked = 0;
+    for name in shared_skill_names_in(&ssot) {
+        let dst = skills_dir.join(&name);
+        if std::fs::symlink_metadata(&dst).is_ok() {
+            continue;
+        }
+        let src = ssot.join(&name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&src, &dst)
+            .map_err(|e| format!("Failed to link skill {} into Claude slot: {}", name, e))?;
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(&src, &dst);
+        linked += 1;
+    }
+    Ok(linked)
+}
+
+/// Sync shared skills into `~/.claude/skills` and every existing Claude account slot directory.
+pub fn sync_all_claude_slots_in(home: &std::path::Path) -> Result<usize, String> {
+    let mut total = 0;
+    let default_dir = home.join(".claude");
+    if default_dir.is_dir() {
+        total += provision_claude_slot_skills_in(home, &default_dir)?;
+    }
+    let slots_root = home.join(".codex-switcher").join("claude-accounts");
+    for id in crate::claude_accounts::ids_in(home) {
+        if id == "default" {
+            continue;
+        }
+        let slot_dir = slots_root.join(&id);
+        if slot_dir.is_dir() {
+            total += provision_claude_slot_skills_in(home, &slot_dir)?;
+        }
+    }
+    Ok(total)
+}
+
+/// Mirror SSOT into `<home>/.gemini/config/skills` (Antigravity real-directory global store).
+pub fn sync_antigravity_skills_dir_in(home: &std::path::Path) -> Result<usize, String> {
+    let ssot = home.join(".codex-switcher").join("skills");
+    if !ssot.is_dir() {
+        return Ok(0);
+    }
+    let target = home.join(".gemini").join("config").join("skills");
+    if target.is_symlink() {
+        std::fs::remove_file(&target)
+            .map_err(|e| format!("Failed to remove the Antigravity skills symlink: {}", e))?;
+    } else if target.exists() && !target.is_dir() {
+        return Err(format!("Antigravity skills path is not a directory: {:?}", target));
+    }
+    std::fs::create_dir_all(&target)
+        .map_err(|e| format!("Failed to create the Antigravity skills directory: {}", e))?;
+
+    let manifest = target.join(ANTIGRAVITY_MANIFEST);
+    let previous: std::collections::HashSet<String> = std::fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|content| serde_json::from_str::<Vec<String>>(&content).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+    let names = list_skill_dirs_at(&ssot);
+    let current: std::collections::HashSet<_> = names.iter().cloned().collect();
+    for name in previous.difference(&current) {
+        let path = target.join(name);
+        if path.is_dir() && !path.is_symlink() {
+            std::fs::remove_dir_all(&path)
+                .map_err(|e| format!("Failed to remove expired Antigravity skill {}: {}", name, e))?;
+        } else if std::fs::symlink_metadata(&path).is_ok() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove expired Antigravity skill {}: {}", name, e))?;
+        }
+    }
+    for name in &names {
+        let source = ssot.join(name);
+        let destination = target.join(name);
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            if destination.is_dir() && !destination.is_symlink() {
+                std::fs::remove_dir_all(&destination)
+                    .map_err(|e| format!("Failed to overwrite Antigravity skill {}: {}", name, e))?;
+            } else {
+                std::fs::remove_file(&destination)
+                    .map_err(|e| format!("Failed to overwrite Antigravity skill {}: {}", name, e))?;
+            }
+        }
+        copy_dir_skip_symlinks(&source, &destination)?;
+    }
+    let content = serde_json::to_string_pretty(&names)
+        .map_err(|e| format!("Failed to generate the Antigravity skills manifest: {}", e))?;
+    std::fs::write(&manifest, content)
+        .map_err(|e| format!("Failed to write the Antigravity skills manifest: {}", e))?;
+    Ok(names.len())
+}
+
+/// Ensure every existing T3 Antigravity profile under `<home>/.t3/userdata/providers/antigravity/*`
+/// symlinks `config/skills` -> `<home>/.gemini/config/skills` (never overwriting non-empty dirs).
+pub fn sync_antigravity_profiles_in(home: &std::path::Path) -> Result<usize, String> {
+    let global_skills = home.join(".gemini").join("config").join("skills");
+    if !global_skills.is_dir() {
+        return Ok(0);
+    }
+    let profiles_root = home
+        .join(".t3")
+        .join("userdata")
+        .join("providers")
+        .join("antigravity");
+    if !profiles_root.is_dir() {
+        return Ok(0);
+    }
+    let mut linked = 0;
+    for entry in std::fs::read_dir(&profiles_root).into_iter().flatten().flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let cfg = entry.path().join("config");
+        let link = cfg.join("skills");
+        if link.is_symlink() {
+            if std::fs::read_link(&link).is_ok_and(|t| t == global_skills) {
+                continue;
+            }
+            let _ = std::fs::remove_file(&link);
+        } else if link.is_dir() {
+            let empty = std::fs::read_dir(&link).map(|mut d| d.next().is_none()).unwrap_or(false);
+            if !empty {
+                continue;
+            }
+            let _ = std::fs::remove_dir(&link);
+        } else if std::fs::symlink_metadata(&link).is_ok() {
+            continue;
+        }
+        std::fs::create_dir_all(&cfg)
+            .map_err(|e| format!("Failed to create Antigravity profile config dir: {}", e))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&global_skills, &link)
+            .map_err(|e| format!("Failed to link Antigravity profile skills: {}", e))?;
+        // Windows directory symlinks need Developer Mode or admin; without them leave the profile unlinked.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(&global_skills, &link).is_err() {
+            continue;
+        }
+        linked += 1;
+    }
+    Ok(linked)
 }
 
 fn legacy_antigravity_skills_dir() -> Option<PathBuf> {
@@ -313,65 +530,10 @@ const ANTIGRAVITY_MANIFEST: &str = ".codex-switcher-managed.json";
 /// Antigravity 的全局 customization discovery 扫描 ~/.gemini/config/skills，
 /// 且不会从根 symlink 目录加载用户 skills；因此这里不能复用其他 CLI 的
 /// symlink 策略。builtin/skills 不在这个函数的路径范围内，始终保持平台自带内容。
-fn sync_antigravity_skills_dir(ssot: &std::path::Path) -> Result<(), String> {
-    let target =
-        app_skills_dir("antigravity").ok_or_else(|| "The Antigravity skills directory is unavailable".to_string())?;
-
-    if target.is_symlink() {
-        std::fs::remove_file(&target)
-            .map_err(|e| format!("Failed to remove the Antigravity skills symlink: {}", e))?;
-    } else if target.exists() && !target.is_dir() {
-        return Err(format!("Antigravity skills path is not a directory: {:?}", target));
-    }
-
-    if !target.exists() {
-        std::fs::create_dir_all(&target)
-            .map_err(|e| format!("Failed to create the Antigravity skills directory: {}", e))?;
-    }
-
-    let manifest = target.join(ANTIGRAVITY_MANIFEST);
-    let previous: std::collections::HashSet<String> = std::fs::read_to_string(&manifest)
-        .ok()
-        .and_then(|content| serde_json::from_str::<Vec<String>>(&content).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-
-    let names = list_skill_dirs_at(ssot);
-    let current: std::collections::HashSet<_> = names.iter().cloned().collect();
-
-    // 只删除本程序上一次镜像创建的目录，避免误删用户直接放入的内容。
-    for name in previous.difference(&current) {
-        let path = target.join(name);
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-                .map_err(|e| format!("Failed to remove expired Antigravity skill {}: {}", name, e))?;
-        } else if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| format!("Failed to remove expired Antigravity skill {}: {}", name, e))?;
-        }
-    }
-
-    for name in &names {
-        let source = ssot.join(name);
-        let destination = target.join(name);
-        if destination.exists() {
-            if destination.is_dir() {
-                std::fs::remove_dir_all(&destination)
-                    .map_err(|e| format!("Failed to overwrite Antigravity skill {}: {}", name, e))?;
-            } else {
-                std::fs::remove_file(&destination)
-                    .map_err(|e| format!("Failed to overwrite Antigravity skill {}: {}", name, e))?;
-            }
-        }
-        copy_dir_recursive(&source, &destination)?;
-    }
-
-    let content = serde_json::to_string_pretty(&names)
-        .map_err(|e| format!("Failed to generate the Antigravity skills manifest: {}", e))?;
-    std::fs::write(&manifest, content)
-        .map_err(|e| format!("Failed to write the Antigravity skills manifest: {}", e))?;
-    println!("[Skills] Mirrored {} skills to Antigravity", names.len());
+fn sync_antigravity_skills_dir() -> Result<(), String> {
+    let home = dirs::home_dir().ok_or_else(|| "Home directory is unavailable".to_string())?;
+    let count = sync_antigravity_skills_dir_in(&home)?;
+    println!("[Skills] Mirrored {} skills to Antigravity", count);
     Ok(())
 }
 
@@ -380,7 +542,7 @@ fn sync_antigravity_if_enabled() -> Result<(), String> {
         return Ok(());
     };
     if target.join(ANTIGRAVITY_MANIFEST).is_file() {
-        sync_antigravity_skills_dir(&ssot_dir())?;
+        sync_antigravity_skills_dir()?;
     }
     Ok(())
 }
@@ -421,7 +583,7 @@ fn link_app_to_ssot(app: &str) -> Result<(), String> {
     let ssot = ssot_dir();
 
     if app == "antigravity" {
-        return sync_antigravity_skills_dir(&ssot);
+        return sync_antigravity_skills_dir();
     }
 
     // 已经是正确的 symlink → 跳过
@@ -625,7 +787,7 @@ impl SkillStore {
             }
         }
 
-        imported
+        imported + reconcile_t3_wide_apps(data)
     }
 
     /// 切换某个 app 的整个 skills 目录 symlink
@@ -975,18 +1137,45 @@ fn extract_zip(data: &[u8], target: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 递归复制目录
+/// 递归复制目录：默认保留嵌套 symlink（通过 read_link 重建，不递归解引用以防循环）。
 fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    copy_dir_inner(src, dst, true)
+}
+
+/// 递归复制目录并跳过嵌套 symlink（供 Antigravity 真实目录镜像使用，防止自引用符号链接）。
+fn copy_dir_skip_symlinks(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
+    copy_dir_inner(src, dst, false)
+}
+
+fn copy_dir_inner(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    preserve_symlinks: bool,
+) -> Result<(), String> {
     std::fs::create_dir_all(dst).map_err(|e| format!("Failed to create directory: {}", e))?;
 
     for entry in std::fs::read_dir(src).map_err(|e| format!("Failed to read directory: {}", e))? {
         let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        let ft = entry.file_type().map_err(|e| format!("Failed to stat directory entry: {}", e))?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
 
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else {
+        if ft.is_symlink() {
+            if preserve_symlinks {
+                #[cfg(unix)]
+                {
+                    let link_target = std::fs::read_link(&src_path)
+                        .map_err(|e| format!("Failed to read symlink: {}", e))?;
+                    std::os::unix::fs::symlink(&link_target, &dst_path)
+                        .map_err(|e| format!("Failed to recreate symlink: {}", e))?;
+                }
+            }
+            continue;
+        }
+
+        if ft.is_dir() {
+            copy_dir_inner(&src_path, &dst_path, preserve_symlinks)?;
+        } else if ft.is_file() {
             std::fs::copy(&src_path, &dst_path).map_err(|e| format!("Failed to copy file: {}", e))?;
         }
     }
@@ -1218,5 +1407,236 @@ pub fn extract_skill_zip(name: &str, bytes: &[u8]) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&staging);
             Err(format!("Failed to replace skill: {}", e))
         }
+    }
+}
+
+#[cfg(test)]
+mod t3_wide_tests {
+    use super::*;
+
+    struct ScopedTempDir(PathBuf);
+    impl ScopedTempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "switcher-skills-{}-{}-{}",
+                tag,
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &std::path::Path { &self.0 }
+    }
+    impl Drop for ScopedTempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    fn seed_ssot(home: &std::path::Path) -> PathBuf {
+        let ssot = home.join(".codex-switcher").join("skills");
+        for name in ["decision-walkthrough", "recollect", "claude-sonnet-advisor"] {
+            let d = ssot.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            let csa = ssot.join("claude-sonnet-advisor");
+            let _ = std::os::unix::fs::symlink(&csa, csa.join("claude-sonnet-advisor"));
+        }
+        ssot
+    }
+
+    #[test]
+    fn adding_claude_account_auto_provisions_decision_walkthrough() {
+        let tmp = ScopedTempDir::new("add-claude");
+        let ssot = seed_ssot(tmp.path());
+        // Seed an existing slot (account-8) with standard hooks & defaults + IC with extra keys.
+        let slot8 = tmp.path().join(".codex-switcher/claude-accounts/secondary");
+        std::fs::create_dir_all(&slot8).unwrap();
+        let tpl = serde_json::json!({
+            "advisorModel": "opus",
+            "disableClaudeAiConnectors": true,
+            "hooks": {
+                "PreToolUse": [{"matcher": "mcp__t3-code__delegate_task", "hooks": [{"type": "command", "command": "'node' '/home/user/src/t3-account-broker/src/spawn-guard-hook.mjs'", "timeout": 10}]}],
+                "PostCompact": [{"matcher": "manual|auto", "hooks": [{"type": "command", "command": "crew-memory-hook.py PostCompact", "timeout": 10}]}],
+                "SessionStart": [{"matcher": "startup|compact|resume", "hooks": [{"type": "command", "command": "crew-memory-hook.py SessionStart", "timeout": 10}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "crew-memory-hook.py Stop", "timeout": 10}]}],
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "crew-memory-hook.py UserPromptSubmit", "timeout": 10}]}]
+            },
+            "skillOverrides": {"anthropic-skills:docs": "off"},
+            "permissions": {"deny": ["CronCreate", "EnterPlanMode"]},
+            "env": {"SHOULD_NOT_BE_COPIED": "secret"}
+        });
+        std::fs::write(slot8.join("settings.json"), serde_json::to_vec_pretty(&tpl).unwrap()).unwrap();
+
+        let added = crate::claude_accounts::add_in_for_test(tmp.path()).unwrap();
+        let added_dir = PathBuf::from(&added.config_dir);
+        let skills_dir = added_dir.join("skills");
+        assert!(skills_dir.is_dir());
+        let dw = skills_dir.join("decision-walkthrough");
+        assert!(dw.is_symlink());
+        assert_eq!(std::fs::read_link(&dw).unwrap(), ssot.join("decision-walkthrough"));
+        assert!(skills_dir.join("recollect").is_symlink());
+
+        // Standard settings.json hooks & defaults were seeded; env/credentials were NOT copied.
+        let seeded: serde_json::Value = serde_json::from_slice(&std::fs::read(added_dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(seeded["advisorModel"], "opus");
+        assert_eq!(seeded["disableClaudeAiConnectors"], true);
+        assert!(seeded["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains("spawn-guard-hook.mjs"));
+        assert!(seeded["hooks"]["SessionStart"].as_array().unwrap().len() == 1);
+        assert_eq!(seeded["skillOverrides"]["anthropic-skills:docs"], "off");
+        assert!(seeded["permissions"]["deny"].as_array().unwrap().contains(&serde_json::json!("CronCreate")));
+        assert!(seeded.get("env").is_none());
+
+        // Backfilling an {"advisorModel": "opus"} slot + an IC slot preserves extra keys and is idempotent.
+        let ic_dir = tmp.path().join(".claude");
+        std::fs::create_dir_all(&ic_dir).unwrap();
+        std::fs::write(ic_dir.join("settings.json"), r#"{"advisorModel":"opus","theme":"dark","customKey":42}"#).unwrap();
+        assert_eq!(crate::claude_accounts::seed_claude_settings_in(tmp.path(), &ic_dir).unwrap(), true);
+        let ic_after: serde_json::Value = serde_json::from_slice(&std::fs::read(ic_dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(ic_after["theme"], "dark");
+        assert_eq!(ic_after["customKey"], 42);
+        assert!(ic_after["hooks"]["PreToolUse"].is_array());
+        assert_eq!(crate::claude_accounts::seed_claude_settings_in(tmp.path(), &ic_dir).unwrap(), false);
+    }
+
+    #[test]
+    fn backfill_repairs_missing_claude_slot_without_disturbing_local_files() {
+        let tmp = ScopedTempDir::new("claude-backfill");
+        let ssot = seed_ssot(tmp.path());
+        let default_skills = tmp.path().join(".claude").join("skills");
+        std::fs::create_dir_all(default_skills.join("synced")).unwrap();
+        std::fs::create_dir_all(default_skills.join(".trash")).unwrap();
+        std::fs::create_dir_all(default_skills.join("account-only")).unwrap();
+        let slot9 = tmp.path().join(".codex-switcher/claude-accounts/account-9");
+        std::fs::create_dir_all(slot9.join("skills/synced")).unwrap();
+
+        let n1 = sync_all_claude_slots_in(tmp.path()).unwrap();
+        assert_eq!(n1, 6); // 3 skills x 2 existing Claude directories
+        assert_eq!(std::fs::read_link(default_skills.join("decision-walkthrough")).unwrap(), ssot.join("decision-walkthrough"));
+        assert_eq!(std::fs::read_link(slot9.join("skills/decision-walkthrough")).unwrap(), ssot.join("decision-walkthrough"));
+        assert!(default_skills.join("synced").is_dir());
+        assert!(default_skills.join(".trash").is_dir());
+        assert!(default_skills.join("account-only").is_dir());
+        assert!(slot9.join("skills/synced").is_dir());
+
+        // Second pass is strictly idempotent.
+        assert_eq!(sync_all_claude_slots_in(tmp.path()).unwrap(), 0);
+    }
+
+    #[test]
+    fn antigravity_mirror_skips_nested_symlinks_and_links_profiles() {
+        let tmp = ScopedTempDir::new("ag-mirror");
+        seed_ssot(tmp.path());
+        let prof = tmp.path().join(".t3/userdata/providers/antigravity/prof-new-01");
+        std::fs::create_dir_all(&prof).unwrap();
+
+        let mirrored = sync_antigravity_skills_dir_in(tmp.path()).unwrap();
+        assert_eq!(mirrored, 3);
+        let ag_global = tmp.path().join(".gemini/config/skills");
+        assert!(ag_global.join("decision-walkthrough/SKILL.md").is_file());
+        assert!(ag_global.join("recollect/SKILL.md").is_file());
+        assert!(!ag_global.join("claude-sonnet-advisor/claude-sonnet-advisor").exists());
+
+        let linked = sync_antigravity_profiles_in(tmp.path()).unwrap();
+        assert_eq!(linked, 1);
+        assert_eq!(std::fs::read_link(prof.join("config/skills")).unwrap(), ag_global);
+        assert_eq!(sync_antigravity_profiles_in(tmp.path()).unwrap(), 0);
+    }
+
+    #[test]
+    fn reconcile_t3_wide_apps_upgrades_legacy_defaults_only() {
+        let mut data = SkillData::default();
+        let legacy = SkillApps {
+            codex: true, claude: false, gemini: false, antigravity: false,
+            opencode: false, zcode: false, grok: false, kimi: false,
+        };
+        let disabled = SkillApps {
+            codex: false, claude: false, gemini: false, antigravity: false,
+            opencode: false, zcode: false, grok: false, kimi: false,
+        };
+        data.skills.push(InstalledSkill {
+            id: "local:decision-walkthrough".into(), name: "decision-walkthrough".into(),
+            description: String::new(), directory: "decision-walkthrough".into(),
+            source: "local".into(), repo_owner: None, repo_name: None,
+            apps: legacy, installed_at: Utc::now(),
+        });
+        data.skills.push(InstalledSkill {
+            id: "local:disabled".into(), name: "disabled".into(),
+            description: String::new(), directory: "disabled".into(),
+            source: "local".into(), repo_owner: None, repo_name: None,
+            apps: disabled, installed_at: Utc::now(),
+        });
+
+        assert_eq!(reconcile_t3_wide_apps(&mut data), 1);
+        assert!(data.skills[0].apps.codex && data.skills[0].apps.claude && data.skills[0].apps.gemini && data.skills[0].apps.antigravity);
+        assert!(!data.skills[1].apps.claude && !data.skills[1].apps.antigravity);
+        assert_eq!(reconcile_t3_wide_apps(&mut data), 0);
+
+        let def = SkillApps::default();
+        assert!(def.codex && def.claude && def.gemini && def.antigravity);
+    }
+
+    #[test]
+    fn seed_claude_settings_preserves_existing_advisor_model() {
+        let tmp = ScopedTempDir::new("preserve-advisor");
+        let tpl_slot = tmp.path().join(".codex-switcher/claude-accounts/secondary");
+        std::fs::create_dir_all(&tpl_slot).unwrap();
+        let tpl = serde_json::json!({
+            "advisorModel": "opus",
+            "disableClaudeAiConnectors": true,
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": "crew-memory-hook.py Stop", "timeout": 10}]}]
+            }
+        });
+        std::fs::write(tpl_slot.join("settings.json"), serde_json::to_vec_pretty(&tpl).unwrap()).unwrap();
+
+        let target = tmp.path().join(".codex-switcher/claude-accounts/account-9");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("settings.json"), r#"{"advisorModel":"sonnet"}"#).unwrap();
+
+        assert_eq!(crate::claude_accounts::seed_claude_settings_in(tmp.path(), &target).unwrap(), true);
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(target.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(after["advisorModel"], "sonnet");
+        assert_eq!(after["disableClaudeAiConnectors"], true);
+        assert!(after["hooks"]["Stop"].is_array());
+    }
+
+    #[test]
+    fn seed_claude_settings_noop_when_template_missing() {
+        let tmp = ScopedTempDir::new("missing-template");
+        let target = tmp.path().join(".codex-switcher/claude-accounts/account-9");
+        std::fs::create_dir_all(&target).unwrap();
+
+        assert_eq!(crate::claude_accounts::seed_claude_settings_in(tmp.path(), &target).unwrap(), false);
+        assert!(!target.join("settings.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_preserves_nested_symlinks_while_antigravity_skips_them() {
+        let tmp = ScopedTempDir::new("nested-symlink");
+        let src = tmp.path().join("src-skill");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("SKILL.md"), "# skill\n").unwrap();
+        std::fs::write(src.join("real.txt"), "hello").unwrap();
+        std::os::unix::fs::symlink("real.txt", src.join("link.txt")).unwrap();
+        // Self-referential symlink must also be preserved as a symlink without infinite recursion.
+        std::os::unix::fs::symlink(&src, src.join("self-loop")).unwrap();
+
+        let dst = tmp.path().join("dst-skill");
+        copy_dir_recursive(&src, &dst).unwrap();
+        assert!(dst.join("link.txt").is_symlink());
+        assert_eq!(std::fs::read_link(dst.join("link.txt")).unwrap(), std::path::Path::new("real.txt"));
+        assert!(dst.join("self-loop").is_symlink());
+        assert_eq!(std::fs::read_link(dst.join("self-loop")).unwrap(), src);
+
+        let dst_skip = tmp.path().join("dst-skip");
+        copy_dir_skip_symlinks(&src, &dst_skip).unwrap();
+        assert!(dst_skip.join("real.txt").is_file());
+        assert!(std::fs::symlink_metadata(dst_skip.join("link.txt")).is_err());
+        assert!(std::fs::symlink_metadata(dst_skip.join("self-loop")).is_err());
     }
 }

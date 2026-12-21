@@ -8,13 +8,14 @@ import { effectiveKind, type Account, type AppSettings } from '../../hooks/useAc
 import { claudePlan, type ClaudeUsageData } from '../ClaudeUsage';
 import {
   ago, claudeSession, codexWindows, countdown, eventTone, isUnusable, toneFor,
-  useClaudeSlots, duplicateLogins, useNextPreview, usePriming, useT3Broker, useT3Status, useTwoPc,
-  type ClaudeSlot, type PrimingData, type T3Status, type Tone, type TwoPcStatus,
+  useClaudeSlots, duplicateLogins, useNextPreview, usePriming, useT3Antigravity, useT3Broker, useT3Status, useTwoPc,
+  type AntigravityAccount, type AntigravityWindow, type ClaudeSlot, type PrimingData, type T3Status, type Tone, type TwoPcStatus,
 } from './dashboardData';
 import { DashboardTabs } from './DashboardTabs';
 import { ResetCreditsModal, type ResetOutcome } from '../ResetCreditsModal';
 import { ConfirmModal } from '../ConfirmModal';
-import { ClaudeTagEditor } from '../AccountEditors';
+import { AntigravityTagEditor, ClaudeTagEditor } from '../AccountEditors';
+import type { AddAccountProvider } from '../AddAccountModal';
 import type { AntigravityModelQuota } from '../AntigravityQuota';
 import { relayCurrentState } from '../../utils/relayCurrent';
 import {
@@ -22,6 +23,7 @@ import {
   accountExpiryInfo, isMimoRelay, primingWindowKind, relayLink,
 } from '../AccountEditors';
 import { limitOut, usableLeft, claudeSlotUsage, istWhen, claudeSlotNumber, type SlotUsage } from '../widgetAccounts';
+import { AntigravityIcon, antigravityIdentity } from '../antigravityBadge';
 import './AccountsDashboard.css';
 
 type Props = {
@@ -31,6 +33,8 @@ type Props = {
   onSwitch: (id: string) => void | Promise<void>;
   onRefreshComplete: () => void | Promise<void>;
   onRelogin: (account: Account) => void;
+  onAddProvider: (provider: AddAccountProvider) => void;
+  onReloginAntigravity: (account: { instanceId: string; label: string }) => void;
   onDelete: (id: string) => void | Promise<void>;
   onUpdateAccount: (id: string, name?: string, notes?: string, accountExpiresAt?: string) => Promise<void>;
 };
@@ -40,7 +44,7 @@ const KIND_FILTERS: { key: KindFilter; label: string; match: (k: ReturnType<type
   { key: 'all', label: 'All', match: () => true },
   { key: 'sub', label: 'Sub', match: k => k === 'chatgpt_oauth' },
   { key: 'relay', label: 'Relay', match: k => k === 'relay' },
-  { key: 'google', label: 'Google', match: k => k === 'antigravity_oauth' },
+  { key: 'google', label: 'Google proxy', match: k => k === 'antigravity_oauth' },
   { key: 'api', label: 'API', match: k => k === 'openai_key' },
 ];
 
@@ -58,22 +62,29 @@ function useNow(intervalMs = 30_000) {
   return now;
 }
 
-export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onRefreshComplete, onRelogin, onDelete, onUpdateAccount }: Props) {
+export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onRefreshComplete, onRelogin, onAddProvider, onReloginAntigravity, onDelete, onUpdateAccount }: Props) {
   const now = useNow();
   const next = useNextPreview();
   const twoPc = useTwoPc();
   const priming = usePriming();
   const t3 = useT3Status();
   const broker = useT3Broker();
+  const antigravity = useT3Antigravity();
+  const antigravityExpired = antigravity.data?.status === 'available' &&
+    now - Date.parse(antigravity.data.generatedAt) > 150_000;
+  const antigravityStatus = antigravity.error || antigravityExpired ? null : antigravity.data;
   const claude = useClaudeSlots();
   const duplicates = useMemo(() => duplicateLogins(claude.slots), [claude.slots]);
   const [claudeNotice, setClaudeNotice] = useState<ClaudeNotice | null>(null);
-  const [claudeBusy, setClaudeBusy] = useState(false);
-  const addClaude = async () => {
-    setClaudeBusy(true);
-    try { const a = await claude.addSlot(); setClaudeNotice({ kind: 'added', label: a.label, path: a.config_dir }); }
-    catch (e) { setClaudeNotice({ kind: 'error', label: 'Add Claude account', path: String(e) }); }
-    finally { setClaudeBusy(false); }
+  const [refreshingAg, setRefreshingAg] = useState(false);
+  const refreshAntigravityAll = async () => {
+    setRefreshingAg(true);
+    try {
+      await invoke('get_t3_antigravity_status', { force: true });
+      await antigravity.refresh();
+    } finally {
+      setRefreshingAg(false);
+    }
   };
   const removeClaude = async (id: string, label: string) => {
     try { const parked = await claude.removeSlot(id); setClaudeNotice({ kind: 'removed', label, path: parked }); }
@@ -111,6 +122,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
 
     <div className="dash-prov">
       <h2>Codex</h2><span className="dash-rule" />
+      <button className="dash-tool" onClick={() => onAddProvider('codex')} title="Add a Codex account">+ Add Codex</button>
       <button className="dash-tool" onClick={() => void refreshCodexAll()} disabled={refreshingAll}><RefreshCw size={12} className={refreshingAll ? 'spinning' : ''} /> Refresh all</button>
     </div>
     {codexAccounts.length > 3 && <div className="dash-filter">
@@ -130,7 +142,7 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
     {claude.slots.length > 0 && <>
       <div className="dash-prov claude">
         <h2>Claude</h2><span className="dash-rule" />
-        <button className="dash-tool" onClick={() => void addClaude()} disabled={claudeBusy} title="Make a private folder for one more Claude subscription">+ Add Claude account</button>
+        <button className="dash-tool" onClick={() => onAddProvider('claude')} title="Create a Claude slot and sign in">+ Add Claude</button>
         <button className="dash-tool" onClick={claude.refreshAll}><RefreshCw size={12} /> Refresh all</button>
       </div>
       {claudeNotice && <ClaudeSetupNotice notice={claudeNotice} onClose={() => setClaudeNotice(null)} />}
@@ -140,6 +152,25 @@ export function AccountsDashboard({ accounts, currentId, settings, onSwitch, onR
         onRemove={claudeSlotNumber(slot.account.id) != null && claudeSlotNumber(slot.account.id)! > 6 ? () => void removeClaude(slot.account.id, slot.account.label) : undefined} />)}</section>
     </>}
     {claude.listError && <p className="dash-alert" role="alert">Claude accounts: {claude.listError}</p>}
+
+    <div className="dash-prov antigravity">
+      <h2><AntigravityIcon size={13} /> Antigravity</h2><span className="dash-rule" />
+      <button className="dash-tool" onClick={() => onAddProvider('antigravity')} title="Connect a Google Antigravity account">+ Add Antigravity</button>
+      <button className="dash-tool" onClick={() => void refreshAntigravityAll()} disabled={refreshingAg}><RefreshCw size={12} className={refreshingAg ? 'spinning' : ''} /> Refresh all</button>
+    </div>
+    {antigravityStatus?.status === 'available'
+      ? antigravityStatus.accounts.length > 0
+        ? <section className="dash-grid">{antigravityStatus.accounts.map(account =>
+          <AntigravityCard
+            key={account.instanceId}
+            account={account}
+            now={now}
+            onRelogin={() => onReloginAntigravity({ instanceId: account.instanceId, label: account.label })}
+            onChanged={antigravity.refresh}
+          />)}</section>
+        : <p className="dash-empty">No Antigravity accounts yet. Use “+ Add Antigravity” or set one up under T3 → Settings → Providers.</p>
+      : <p className="dash-empty" role="status">{antigravityStatus?.reason ??
+        (antigravity.error || antigravityExpired ? 'Antigravity status unavailable.' : 'Checking Antigravity status…')}</p>}
 
     <DashboardTabs now={now} twoPc={twoPc.data} twoPcError={twoPc.error} priming={priming.data} primingError={priming.error}
       claude={claude.slots} t3={t3.data} broker={broker.data} handoff={handoff} handoffError={handoffError} onToggleHandoff={toggleHandoff} />
@@ -367,6 +398,7 @@ function CodexCard({ account, now, current, settings, twoPc, priming, onSwitch, 
       {subscription && <ResetCreditsChip quota={account.cached_quota} onOpen={() => setDialog('reset')} />}
       {account.is_session_anchor && <span className="dash-b info" title="Phone anchor: ~/.codex/auth.json follows this account; switching others moves the proxy only">📱 Anchor</span>}
       {relay?.isCurrent && <span className="dash-b cur" title={`Current for: ${relay.active.join(', ')}`}>{relay.label}</span>}
+      {kind === 'antigravity_oauth' && <span className="dash-b">Google proxy</span>}
       {googleCurrent && <span className="dash-b cur">Google current</span>}
       {expiry.badge && <button type="button" className={`dash-b ${expiry.tone === 'expired' ? 'bad' : 'warn'} clickable`} title={expiry.title} onClick={() => setDialog('expiry')}>📅 {expiry.badge}</button>}
     </div>
@@ -457,6 +489,99 @@ function RelayMeters({ account, now, onEditCookie }: { account: Account; now: nu
   const unit = cache.unit ?? '';
   if (unit.includes('%')) return <div className="dash-meters"><Meter label="Quota" left={cache.remaining} reset={countdown(cache.next_reset_at ? cache.next_reset_at * 1000 : null, now)} tone={pctTone(cache.remaining)} /></div>;
   return <div className="dash-balance"><span className="dash-sub">Balance</span><b className={cache.is_active ? 'ok' : 'bad'}>{cache.remaining.toFixed(2)} {unit}</b></div>;
+}
+
+const antigravityGroup: Record<AntigravityWindow['group'], string> = {
+  gemini: 'Gemini', 'gemini-argon': 'Gemini Argon', 'gemini-carbon': 'Gemini Carbon',
+  shared: 'Claude & GPT (shared)', claude: 'Claude', gpt: 'GPT',
+};
+
+function AntigravityCard({ account, now, onRelogin, onChanged }: {
+  account: AntigravityAccount;
+  now: number;
+  onRelogin: () => void;
+  onChanged: () => Promise<unknown>;
+}) {
+  const [editTag, setEditTag] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const sampleFresh = account.at != null && now - account.at <= 15 * 60_000;
+  const usable = account.enabled && account.auth === 'authenticated' && sampleFresh;
+  const crossedReset = (w: AntigravityWindow) => w.awaitingRefresh ||
+    (w.resetAt != null && account.at != null && account.at <= w.resetAt && w.resetAt <= now);
+  const awaiting = usable && account.windows.some(crossedReset);
+  const badge = account.auth === 'authenticated' ? 'Signed in' :
+    account.auth === 'unauthenticated' ? 'Sign-in required' : 'Sign-in unknown';
+  const status = awaiting ? 'Waiting for a fresh quota reading' :
+    account.reason === 'token_expired' ? 'Google login expired · use ⋯ → Re-sign in to renew; showing last known' :
+    account.reason === 'usage_unavailable' ? 'Quota unavailable' :
+    !sampleFresh && account.auth === 'authenticated' && account.enabled ? 'Quota sample missing or stale' :
+    account.state === 'limited' ? 'Limit reported' : account.state === 'available' ? 'Quota reported' : null;
+  const id = antigravityIdentity(account.instanceId, account.label, account.tag, account.color);
+  const menu: MenuItem[] = [
+    { label: 'Tag & colour…', title: 'Short badge shown on this card and in the floating widget', onSelect: () => setEditTag(true) },
+    { label: 'Re-sign in with Google…', title: 'Refresh this account’s Google OAuth token', onSelect: onRelogin },
+    ...(account.managed ? [{ label: 'Remove account…', danger: true, title: 'Remove this Switcher-added Antigravity account', onSelect: () => setConfirmRemove(true) }] : []),
+  ];
+  const doRemove = async () => {
+    setRemoving(true);
+    try {
+      await invoke('remove_switcher_antigravity_account', { instanceId: account.instanceId });
+      setConfirmRemove(false);
+      await onChanged();
+    } finally {
+      setRemoving(false);
+    }
+  };
+  return <article className={`dash-card antigravity ${account.enabled && account.auth === 'authenticated' ? 'current' : ''}`}>
+    <div className="dash-top">
+      <span className="dash-av tagged" style={{ background: id.color }}
+        title={`${id.tag} · ${account.email ?? account.instanceId}`}>{id.tag}</span>
+      <AntigravityIcon size={13} />
+      <span className="dash-name" title={account.email ?? account.instanceId}>{id.displayName}</span>
+      <span className="dash-b">{account.managed ? 'Switcher' : account.enabled ? 'T3' : 'Disabled'}</span>
+      {account.enabled && <span className="dash-b">{badge}</span>}
+      <CardMenu items={menu} />
+    </div>
+    <div className="dash-meters">{account.windows.map(window => {
+      const group = antigravityGroup[window.group];
+      const period = window.kind === 'session' ? '5h' : window.kind === 'weekly' ? '7d' : 'Quota';
+      const label = `${group} · ${period}`;
+      const title = window.scope === 'models' ? `${label} · ${window.modelIds.join(', ')}` :
+        window.scope === 'group' ? `${label} · group total` : `${label} · applicability unknown`;
+      const lastKnownCrossed = window.lastKnownResetAt != null && account.at != null && account.at <= window.lastKnownResetAt && window.lastKnownResetAt <= now;
+      const left = usable && !crossedReset(window)
+        ? window.left
+        : (account.enabled && account.auth === 'authenticated' && !lastKnownCrossed ? (window.lastKnownLeft ?? null) : null);
+      const resetMs = usable ? window.resetAt : (!lastKnownCrossed ? (window.lastKnownResetAt ?? null) : null);
+      return left == null ? <div key={window.id} className="dash-sub" title={title}>{label} · unknown</div>
+        : <div key={window.id}>
+          <div className="dash-sub" title={title}>{group}</div>
+          <Meter label={period} title={title} left={left} tone={toneFor(left)} reset={countdown(resetMs, now)} />
+        </div>;
+    })}</div>
+    <div className="dash-foot">
+      <span>{status ?? (account.windows.length ? '' : 'No quota reported')}</span><span className="sp" />
+      {usable && !awaiting && account.checkAfter != null && account.checkAfter > now &&
+        <span title={new Date(account.checkAfter).toLocaleString()}>Check in {countdown(account.checkAfter, now)}</span>}
+      {account.at != null && <span title={new Date(account.at).toLocaleString()}>Sample {ago(new Date(account.at).toISOString(), now)}</span>}
+    </div>
+    {editTag && <AntigravityTagEditor
+      account={{ instanceId: account.instanceId, label: id.displayName, tag: account.tag ?? id.tag, color: account.color ?? id.color }}
+      onClose={() => setEditTag(false)}
+      onSaved={onChanged}
+    />}
+    <ConfirmModal
+      isOpen={confirmRemove}
+      title={`Remove Antigravity · ${id.displayName}?`}
+      message={`Removes ${account.email ?? id.displayName} from Switcher’s Antigravity list. T3 files are never touched.`}
+      confirmText="Remove"
+      cancelText="Cancel"
+      isLoading={removing}
+      onConfirm={() => void doRemove()}
+      onCancel={() => setConfirmRemove(false)}
+    />
+  </article>;
 }
 
 /** Google (Antigravity) per-model quota, lowest first; the rest are counted in the title. */

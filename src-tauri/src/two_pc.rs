@@ -437,10 +437,18 @@ async fn serve(store: Arc<Mutex<AccountStore>>, bind: Ipv4Addr) {
     }
 }
 async fn tailscale() -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        let default_exe = std::path::Path::new(r"C:\Program Files\Tailscale\tailscale.exe");
+        let mut c = tokio::process::Command::new(if default_exe.is_file() { default_exe } else { std::path::Path::new("tailscale") });
+        c.creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = tokio::process::Command::new("tailscale");
     let out = tokio::time::timeout(
         Duration::from_secs(3),
-        tokio::process::Command::new("tailscale")
-            .args(["status", "--json"])
+        cmd.args(["status", "--json"])
             .kill_on_drop(true)
             .output(),
     )
@@ -485,7 +493,9 @@ pub fn start(store: Arc<Mutex<AccountStore>>, app: tauri::AppHandle) {
             let mut error = None;
             let mut online = false;
             let mut local = NodeActivity {
-                name: std::env::var("HOSTNAME").unwrap_or_else(|_| "This PC".into()),
+                name: std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("COMPUTERNAME"))
+                    .unwrap_or_else(|_| "This PC".into()),
                 ..Default::default()
             };
             let mut bind = None;

@@ -5,8 +5,20 @@ use tauri::Emitter;
 
 fn login_command(root: &std::path::Path) -> Result<Command, String> {
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
-    let local = home.join(".local/bin/claude");
-    let mut command = Command::new(if local.is_file() { local } else { "claude".into() });
+    #[cfg(windows)]
+    let bin = {
+        let local = home.join(".local/bin/claude.exe");
+        let winget = home.join("AppData/Local/Microsoft/WinGet/Links/claude.exe");
+        if local.is_file() { local } else if winget.is_file() { winget } else { "claude".into() }
+    };
+    #[cfg(not(windows))]
+    let bin = {
+        let local = home.join(".local/bin/claude");
+        if local.is_file() { local } else { "claude".into() }
+    };
+    let mut command = Command::new(bin);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     command.args(["auth", "login", "--claudeai"]).current_dir(home)
         .env("CLAUDE_CONFIG_DIR", root);
     // Use the same CLAUDE_CONFIG_DIR as the usage reader, but do not let API
